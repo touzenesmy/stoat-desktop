@@ -116,8 +116,8 @@ if (acquiredLock) {
 
     // our fork: announce a newer release and keep checking while the app runs
     registerUpdateIpc();
-    startUpdateChecks();
-    // the tray carries "Check for updates…" and a pending-update entry
+    // the tray carries "Check for updates…" and, once one is found, a pending entry
+    startUpdateChecks(() => refreshTrayMenu());
     refreshTrayMenu();
   });
 

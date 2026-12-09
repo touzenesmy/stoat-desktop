@@ -125,11 +125,14 @@ export function registerUpdateIpc(): void {
 }
 
 /** Check shortly after launch, then every six hours (public API rate limits). */
-export function startUpdateChecks(): void {
+export function startUpdateChecks(onFound?: () => void): void {
   const run = () => {
     checkForUpdates()
       .then((info) => {
-        if (info.available) promptUpdate(info);
+        if (!info.available) return;
+        promptUpdate(info);
+        // the tray menu is built from pendingUpdate(), so let it know
+        try { onFound?.(); } catch (_) {}
       })
       .catch(() => {});
   };
