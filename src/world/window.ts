@@ -25,17 +25,47 @@ contextBridge.exposeInMainWorld("native", {
     desktop: () => version,
   },
 
-  // fork: lets the web client show its own "update available" banner when the
-  // GitHub check finds a newer release (no token, public repo only)
-  checkForUpdates: () =>
-    ipcRenderer.invoke("update:check") as Promise<{
-      available: boolean;
-      current: string;
-      latest?: string;
-      url?: string;
-      notes?: string;
-    }>,
-  openUpdatePage: () => ipcRenderer.invoke("update:open"),
+  // fork: the in-app update button (patch-web/patch-update.js). The shell never
+  // shows a dialog: it publishes its state here and the renderer draws a button.
+  // `phase` is "downloaded" (click = install + restart), "available" (click =
+  // open the releases page) or "idle".
+  update: {
+    state: () =>
+      ipcRenderer.invoke("update:state") as Promise<{
+        phase: "idle" | "downloaded" | "available";
+        current: string;
+        latest?: string;
+        url?: string;
+      }>,
+    check: () =>
+      ipcRenderer.invoke("update:check") as Promise<{
+        available: boolean;
+        current: string;
+        latest?: string;
+        url?: string;
+      }>,
+    onState: (
+      callback: (state: {
+        phase: "idle" | "downloaded" | "available";
+        current: string;
+        latest?: string;
+        url?: string;
+      }) => void,
+    ) => {
+      const handler = (
+        _event: unknown,
+        next: {
+          phase: "idle" | "downloaded" | "available";
+          current: string;
+          latest?: string;
+          url?: string;
+        },
+      ) => callback(next);
+      ipcRenderer.on("update:state", handler);
+    },
+    restart: () => ipcRenderer.invoke("update:restart"),
+    openPage: () => ipcRenderer.invoke("update:open"),
+  },
 
   minimise: () => ipcRenderer.send("minimise"),
   maximise: () => ipcRenderer.send("maximise"),

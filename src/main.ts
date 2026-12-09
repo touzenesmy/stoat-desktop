@@ -17,7 +17,11 @@ import { initDiscordRpc } from "./native/discordRpc";
 import { initTray, refreshTrayMenu } from "./native/tray";
 import { registerUpdateIpc, startUpdateChecks } from "./native/update";
 import { destroyVirtualMic, initVirtualMic } from "./native/virtualMic";
-import { BUILD_URL, createMainWindow, mainWindow } from "./native/window";
+import {
+  BUILD_URL,
+  createMainWindow,
+  focusMainWindow,
+} from "./native/window";
 
 // In Flatpak, we have to update the temp dir to a shared directory across host and sandbox;
 // otherwise, the icon will not show up in the tray when using app indicators.
@@ -108,7 +112,13 @@ if (acquiredLock) {
   });
 
   // Focus the window if we try to launch again, following any stoat:// link
-  // it was launched with (Windows and Linux)
+  // it was launched with (Windows and Linux).
+  //
+  // The window can already be gone when this fires — a Squirrel update relaunch
+  // racing the outgoing instance, or a launch while the app is quitting — and
+  // touching a destroyed BrowserWindow throws "Object has been destroyed" as an
+  // uncaught main-process exception (the dialog that greeted 1.6.6). Recreate
+  // instead.
   app.on("second-instance", (_event, argv) => {
     const link = findDeepLink(argv);
     if (link) {
@@ -116,9 +126,7 @@ if (acquiredLock) {
       return;
     }
 
-    mainWindow.show();
-    mainWindow.restore();
-    mainWindow.focus();
+    focusMainWindow();
   });
 
   // macOS specific behaviour to keep app active in dock:
@@ -134,8 +142,7 @@ if (acquiredLock) {
     if (BrowserWindow.getAllWindows().length === 0) {
       createMainWindow();
     } else {
-      mainWindow.show();
-      mainWindow.focus();
+      focusMainWindow();
     }
   });
 

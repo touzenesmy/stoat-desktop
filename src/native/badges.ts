@@ -1,7 +1,7 @@
 import { NativeImage, app, ipcMain, nativeImage } from "electron";
 import path from "node:path";
 
-import { mainWindow } from "./window";
+import { mainWindow, windowAlive } from "./window";
 
 // internal state
 const nativeIcons: Record<number, NativeImage> = {};
@@ -10,7 +10,7 @@ export async function setBadgeCount(count: number) {
   switch (process.platform) {
     case "win32": {
       if (count === 0) {
-        mainWindow.setOverlayIcon(null, "No Notifications");
+        if (windowAlive()) mainWindow.setOverlayIcon(null, "No Notifications");
         break;
       }
 
@@ -31,6 +31,7 @@ export async function setBadgeCount(count: number) {
         nativeIcons[iconIndex] = icon;
       }
 
+      if (!windowAlive()) break;
       mainWindow.setOverlayIcon(
         nativeIcons[iconIndex],
         count === -1 ? `Unread Messages` : `${count} Notifications`,

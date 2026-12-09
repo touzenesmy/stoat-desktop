@@ -4,8 +4,8 @@ import trayIconAsset from "../../assets/desktop/icon.png?asset";
 import macOsTrayIconAsset from "../../assets/desktop/iconTemplate.png?asset";
 import { version } from "../../package.json";
 
-import { checkNow, openUpdatePage, pendingUpdate } from "./update";
-import { mainWindow, quitApp } from "./window";
+import { checkNow, openUpdatePage, restartForUpdate, updateState } from "./update";
+import { focusMainWindow, mainWindow, quitApp, windowAlive } from "./window";
 
 // internal tray state
 let tray: Tray | undefined;
@@ -29,11 +29,10 @@ export function initTray() {
   tray.setToolTip("Stoat for Desktop");
   tray.setImage(trayIcon);
   tray.on("click", () => {
-    if (mainWindow.isVisible()) {
+    if (windowAlive() && mainWindow.isVisible()) {
       mainWindow.hide();
     } else {
-      mainWindow.show();
-      mainWindow.focus();
+      focusMainWindow();
     }
   });
 }
@@ -58,30 +57,40 @@ export function updateTrayMenu() {
         ]),
       },
       { type: "separator" },
-      // our fork: a visible update entry only while one is actually available
-      ...(pendingUpdate()
+      // our fork: the same action as the in-app button — install and restart
+      // when a build is already downloaded, open the page when one is only
+      // known to exist (off Windows)
+      ...(updateState().phase === "downloaded"
         ? [
             {
-              label: `Update available (${pendingUpdate()!.latest})`,
+              label: `Restart to update (${updateState().latest || "new version"})`,
               type: "normal" as const,
-              click: openUpdatePage,
+              click: restartForUpdate,
             },
           ]
-        : [
-            {
-              label: "Check for updates…",
-              type: "normal" as const,
-              click: checkNow,
-            },
-          ]),
+        : updateState().phase === "available"
+          ? [
+              {
+                label: `Update available (${updateState().latest})`,
+                type: "normal" as const,
+                click: openUpdatePage,
+              },
+            ]
+          : [
+              {
+                label: "Check for updates…",
+                type: "normal" as const,
+                click: checkNow,
+              },
+            ]),
       {
-        label: mainWindow.isVisible() ? "Hide App" : "Show App",
+        label: windowAlive() && mainWindow.isVisible() ? "Hide App" : "Show App",
         type: "normal",
         click() {
-          if (mainWindow.isVisible()) {
+          if (windowAlive() && mainWindow.isVisible()) {
             mainWindow.hide();
           } else {
-            mainWindow.show();
+            focusMainWindow();
           }
         },
       },

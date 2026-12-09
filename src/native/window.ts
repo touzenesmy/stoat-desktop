@@ -90,9 +90,18 @@ export function createMainWindow() {
   }
 
   // load the entrypoint
-  mainWindow
+  // (`isDestroyed` matters: the window can be closed before the load resolves,
+  // and touching its webContents then throws "Object has been destroyed")
+  const created = mainWindow;
+  created
     .loadURL(BUILD_URL.toString())
-    .then(() => mainWindow.webContents.reload());
+    .then(() => {
+      if (!created.isDestroyed()) created.webContents.reload();
+    })
+    .catch((error) => {
+      // do not hide this: a blank window with no log is impossible to diagnose
+      console.error("window: failed to load", BUILD_URL.toString(), error);
+    });
 
   // minimise window to tray
   mainWindow.on("close", (event) => {
@@ -281,18 +290,47 @@ export function createMainWindow() {
 //
 // The window can in theory be recreated, and this is done in practice on macOS,
 // so this is registered app-wide
-ipcMain.on("minimise", () => mainWindow?.minimize());
+ipcMain.on("minimise", () => mainWindow?.isDestroyed() === false && mainWindow.minimize());
 ipcMain.on("maximise", () =>
-  mainWindow?.isMaximized() ? mainWindow.unmaximize() : mainWindow?.maximize(),
+  mainWindow?.isDestroyed() === false &&
+  (mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize()),
 );
-ipcMain.on("close", () => mainWindow?.close());
+ipcMain.on("close", () => mainWindow?.isDestroyed() === false && mainWindow.close());
+
+/**
+ * Whether the main window exists and can still be touched. A BrowserWindow that
+ * was closed stays truthy, so every use has to check `isDestroyed()` — calling a
+ * method on one throws "Object has been destroyed" as an uncaught exception.
+ */
+export function windowAlive(): boolean {
+  return Boolean(mainWindow) && !mainWindow.isDestroyed();
+}
+
+/**
+ * Show and focus the window, recreating it if it is already gone (a relaunch
+ * racing the outgoing instance used to crash here). Does nothing once the app is
+ * quitting — that race is exactly how the window ends up destroyed.
+ */
+export function focusMainWindow() {
+  if (shouldQuit) return;
+  if (!windowAlive()) {
+    // recreate, then show it: createMainWindow() honours startMinimisedToTray
+    // and --hidden, which would leave the user with a tray icon and no window
+    createMainWindow();
+  }
+  if (!windowAlive()) return;
+  mainWindow.show();
+  mainWindow.restore();
+  mainWindow.focus();
+}
 
 /**
  * Quit the entire app
  */
 export function quitApp() {
   shouldQuit = true;
-  mainWindow.close();
+  if (windowAlive()) mainWindow.close();
+  else app.quit();
 }
 
 // Ensure global app quit works properly

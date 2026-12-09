@@ -1,30 +1,65 @@
 // Update checking for our fork.
 //
-// Reads the *public* GitHub releases API of our repository. No token, no key and
-// nothing account-specific is embedded here: the request is anonymous, which is
-// why the fork must stay a public repository. A newer release pops a dialog with
-// a Download button (and a tray entry while the update is pending). Seamless
-// in-place updating stays with `update-electron-app` (Squirrel) in main.ts.
-import { app, autoUpdater, dialog, ipcMain, shell } from "electron";
+// Two sources, neither of which carries a token or a key:
+//   - Windows: our own Squirrel feed (UPDATE_FEED) through Electron's
+//     `autoUpdater`, which downloads and installs in place.
+//   - everything else: the public GitHub releases API of our repository (the
+//     fork must stay public for this to work anonymously).
+//
+// There is deliberately **no native dialog** anywhere here. The state is pushed
+// to the renderer, which draws the small "update" button injected by
+// patch-web/patch-update.js; clicking it restarts straight into the new build,
+// with no confirmation step.
+import { BrowserWindow, app, autoUpdater, ipcMain, shell } from "electron";
 
 export const UPDATE_REPO = "touzenesmy/stoat-desktop";
 
 // Self-hosted Squirrel feed: the directory that holds RELEASES and the newest
 // .nupkg (published from the same build that produced this app).
-export const UPDATE_FEED = "https://discord.boukouro.com/stoat-assets/stoat-updates";
+export const UPDATE_FEED =
+  "https://discord.boukouro.com/stoat-assets/stoat-updates";
 
-let readyVersion: string | null = null;
-let feedStarted = false;
+// What the button renders. `downloaded` can be installed and restarted right
+// away; `available` only exists off Windows, where the button opens the page.
+export type UpdatePhase = "idle" | "downloaded" | "available";
 
-export interface UpdateInfo {
-  available: boolean;
+export interface UpdateState {
+  phase: UpdatePhase;
   current: string;
   latest?: string;
   url?: string;
-  notes?: string;
 }
 
-let pending: UpdateInfo | null = null;
+let state: UpdateState = { phase: "idle", current: "" };
+let feedStarted = false;
+let restarting = false;
+
+// Set by startUpdateChecks: lets the tray rebuild its menu when state changes.
+let onFound: (() => void) | undefined;
+
+function stateUrl(latest?: string): string {
+  return latest
+    ? `https://github.com/${UPDATE_REPO}/releases/tag/${latest}`
+    : `https://github.com/${UPDATE_REPO}/releases`;
+}
+
+/** Push the state to every window; the web patch re-renders from it. */
+function publish(next: UpdateState): void {
+  state = next;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    try {
+      win.webContents.send("update:state", state);
+    } catch (_) {}
+  }
+  try {
+    onFound?.();
+  } catch (_) {}
+}
+
+export function updateState(): UpdateState {
+  return state;
+}
 
 /** Numeric comparison of the first three semver components (tags may have `v`). */
 function parts(v: string): number[] {
@@ -44,7 +79,13 @@ export function isNewer(latest: string, current: string): boolean {
   return false;
 }
 
-export async function checkForUpdates(): Promise<UpdateInfo> {
+/** GitHub check — the whole updater off Windows, a fallback elsewhere. */
+export async function checkForUpdates(): Promise<{
+  available: boolean;
+  current: string;
+  latest?: string;
+  url?: string;
+}> {
   const current = app.getVersion();
   try {
     const res = await fetch(
@@ -56,99 +97,88 @@ export async function checkForUpdates(): Promise<UpdateInfo> {
         },
       },
     );
-    // Releases are the rich path (assets, notes). If there is no release yet, a
-    // plain tag is enough to announce a new version — tags are pushed with git,
-    // so the whole pipeline needs no API token.
+    // Releases are the rich path (notes, direct page). If there is no release
+    // yet, a plain tag is enough — tags come with a push, so the whole pipeline
+    // needs no API token.
     let latest = "";
-    let url = `https://github.com/${UPDATE_REPO}/releases`;
-    let notes = "";
     if (res.ok) {
-      const rel = (await res.json()) as {
-        tag_name?: string;
-        name?: string;
-        html_url?: string;
-        body?: string;
-      };
+      const rel = (await res.json()) as { tag_name?: string; name?: string };
       latest = String(rel.tag_name || rel.name || "").trim();
-      url = rel.html_url || `https://github.com/${UPDATE_REPO}/releases/latest`;
-      notes = rel.body || "";
     }
     if (!latest) {
-      const tagRes = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/tags?per_page=1`, {
-        headers: {
-          "User-Agent": `stoat-desktop/${current}`,
-          Accept: "application/vnd.github+json",
+      const tagRes = await fetch(
+        `https://api.github.com/repos/${UPDATE_REPO}/tags?per_page=1`,
+        {
+          headers: {
+            "User-Agent": `stoat-desktop/${current}`,
+            Accept: "application/vnd.github+json",
+          },
         },
-      });
+      );
       if (!tagRes.ok) return { available: false, current };
       const tags = (await tagRes.json()) as { name?: string }[];
       latest = String(tags?.[0]?.name || "").trim();
-      if (latest) url = `https://github.com/${UPDATE_REPO}/releases/tag/${latest}`;
     }
     if (!latest || !isNewer(latest, current)) {
-      pending = null;
-      return { available: false, current, latest, url };
+      return { available: false, current, latest };
     }
-    pending = { available: true, current, latest, url, notes: notes.slice(0, 600) };
-    return pending;
+    return { available: true, current, latest, url: stateUrl(latest) };
   } catch {
     return { available: false, current };
   }
 }
 
-/** The update we already know about, for the tray menu. */
-export function pendingUpdate(): UpdateInfo | null {
-  return pending;
-}
-
 export function openUpdatePage(): void {
-  const url = pending?.url || `https://github.com/${UPDATE_REPO}/releases/latest`;
-  void shell.openExternal(url);
+  void shell.openExternal(state.url || stateUrl(state.latest));
 }
 
-/** The visible "button": a dialog the user cannot miss, once per discovery. */
-export function promptUpdate(info: UpdateInfo): void {
-  if (!info.available) return;
-  void dialog
-    .showMessageBox({
-      type: "info",
-      title: "Update available",
-      message: `Stoat ${info.latest} is available`,
-      detail:
-        `You are running ${info.current}. Download the new version from our releases page?` +
-        (info.notes ? `\n\n${info.notes}` : ""),
-      buttons: ["Download", "Later"],
-      defaultId: 0,
-      cancelId: 1,
-    })
-    .then(({ response }) => {
-      if (response === 0) openUpdatePage();
-    });
-}
-
-/** Ask the feed now (used by the tray item). */
-export function checkNow(): void {
-  if (process.platform === "win32") {
-    if (readyVersion) { promptRestart(readyVersion); return; }
-    try { autoUpdater.checkForUpdates(); } catch (_) {
-      void dialog.showMessageBox({ type: "info", title: "No updates", message: `Stoat ${app.getVersion()} is up to date.`, buttons: ["OK"] });
+/** Click on the button: install and come back up (no confirmation). */
+export function restartForUpdate(): void {
+  if (state.phase === "downloaded") {
+    // the button disables itself, but the tray item and a second IPC call can
+    // still arrive: quitAndInstall twice would relaunch twice
+    if (restarting) return;
+    restarting = true;
+    try {
+      autoUpdater.quitAndInstall();
+    } catch (e) {
+      restarting = false;
+      console.warn("update: quitAndInstall failed —", String(e).slice(0, 160));
     }
     return;
   }
+  // nothing downloaded here (non-Windows): the page is the only path
+  openUpdatePage();
+}
+
+/** Ask the feed now — the tray's "Check for updates…" entry. */
+export function checkNow(): void {
+  if (process.platform === "win32") {
+    if (state.phase === "downloaded") return; // already waiting for a restart
+    try {
+      autoUpdater.checkForUpdates();
+    } catch (_) {}
+    return;
+  }
   void checkForUpdates().then((info) => {
-    if (info.available) promptUpdate(info);
-    else {
-      void dialog.showMessageBox({ type: "info", title: "No updates", message: `Stoat ${app.getVersion()} is up to date.`, buttons: ["OK"] });
-    }
+    if (!info.available) return;
+    publish({
+      phase: "available",
+      current: info.current,
+      latest: info.latest,
+      url: info.url,
+    });
   });
 }
 
 export function registerUpdateIpc(): void {
   ipcMain.handle("update:check", () => checkForUpdates());
   ipcMain.handle("update:open", () => openUpdatePage());
+  ipcMain.handle("update:state", () => updateState());
+  ipcMain.handle("update:restart", () => restartForUpdate());
 }
 
-function startFeedUpdater(onFound?: () => void): void {
+function startFeedUpdater(): void {
   if (feedStarted) return;
   feedStarted = true;
   try {
@@ -157,53 +187,48 @@ function startFeedUpdater(onFound?: () => void): void {
     console.warn("update: cannot set feed", String(e).slice(0, 120));
     return;
   }
-  autoUpdater.on("error", (e) => console.warn("update: feed error —", String(e).slice(0, 160)));
-  autoUpdater.on("update-downloaded", (_ev, _notes, version) => {
-    readyVersion = String(version || "new version");
-    pending = { available: true, current: app.getVersion(), latest: readyVersion, url: `${UPDATE_FEED}/` };
-    try { onFound?.(); } catch (_) {}
-    promptRestart(readyVersion);
-  });
+  autoUpdater.on("error", (e) =>
+    console.warn("update: feed error —", String(e).slice(0, 160)),
+  );
+  // Squirrel has the package on disk: say so and let the button do the rest.
+  autoUpdater.on(
+    "update-downloaded",
+    (_ev: unknown, _notes: unknown, version: string) => {
+      const latest = String(version || "").trim() || undefined;
+      publish({
+        phase: "downloaded",
+        current: app.getVersion(),
+        latest,
+        url: `${UPDATE_FEED}/`,
+      });
+    },
+  );
   const check = () => {
-    try { autoUpdater.checkForUpdates(); } catch (_) {}
+    try {
+      autoUpdater.checkForUpdates();
+    } catch (_) {}
   };
   setTimeout(check, 10000);
   setInterval(check, 6 * 60 * 60 * 1000);
 }
 
-function promptRestart(version: string): void {
-  void dialog
-    .showMessageBox({
-      type: "info",
-      title: "Update ready",
-      message: `Stoat ${version} has been downloaded`,
-      detail: "Restart the app to finish installing it.",
-      buttons: ["Restart now", "Later"],
-      defaultId: 0,
-      cancelId: 1,
-    })
-    .then(({ response }) => {
-      if (response === 0) {
-        try { autoUpdater.quitAndInstall(); } catch (_) {}
-      }
-    });
-}
-
 /** Windows: Squirrel feed (downloads and installs). Elsewhere: GitHub tags. */
-export function startUpdateChecks(onFound?: () => void): void {
+export function startUpdateChecks(onChange?: () => void): void {
+  onFound = onChange;
   if (process.platform === "win32") {
-    startFeedUpdater(onFound);
+    startFeedUpdater();
     return;
   }
   const run = () => {
-    checkForUpdates()
-      .then((info) => {
-        if (!info.available) return;
-        promptUpdate(info);
-        // the tray menu is built from pendingUpdate(), so let it know
-        try { onFound?.(); } catch (_) {}
-      })
-      .catch(() => {});
+    void checkForUpdates().then((info) => {
+      if (!info.available) return;
+      publish({
+        phase: "available",
+        current: info.current,
+        latest: info.latest,
+        url: info.url,
+      });
+    });
   };
   setTimeout(run, 6000);
   setInterval(run, 6 * 60 * 60 * 1000);

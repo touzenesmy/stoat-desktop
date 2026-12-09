@@ -4,7 +4,7 @@ import { ipcMain } from "electron";
 import Store from "electron-store";
 
 import { destroyDiscordRpc, initDiscordRpc } from "./discordRpc";
-import { mainWindow } from "./window";
+import { mainWindow, windowAlive } from "./window";
 
 const schema = {
   firstLaunch: {
@@ -88,6 +88,9 @@ class Config {
   }
 
   sync() {
+    // the window can be gone (update restart, tray quit) — sending on a
+    // destroyed webContents throws "Object has been destroyed"
+    if (!windowAlive()) return;
     mainWindow.webContents.send("config", this.snapshot);
   }
 
@@ -152,7 +155,9 @@ class Config {
   }
 
   set spellchecker(value: boolean) {
-    mainWindow.webContents.session.setSpellCheckerEnabled(value);
+    if (windowAlive()) {
+      mainWindow.webContents.session.setSpellCheckerEnabled(value);
+    }
 
     (store as never as { set(k: string, value: boolean): void }).set(
       "spellchecker",
