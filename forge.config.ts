@@ -14,6 +14,8 @@ import path from "node:path";
 
 const STRINGS = {
   author: "Revolt Platforms LTD",
+  // same name/appId as upstream on purpose: the installer upgrades an existing
+  // Stoat install in place (same userData, same login) instead of sitting beside it
   name: "Stoat",
   execName: "stoat-desktop",
   description: "Open source user-first chat platform.",
@@ -179,8 +181,8 @@ const config: ForgeConfig = {
   publishers: [
     new PublisherGithub({
       repository: {
-        owner: "stoatchat",
-        name: "for-desktop",
+        owner: "touzenesmy",
+        name: "stoat-desktop",
       },
     }),
   ],
