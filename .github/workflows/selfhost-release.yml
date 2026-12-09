@@ -28,8 +28,12 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      # `.gitmodules` pins the assets submodule with `update = none`, so
+      # `submodules: recursive` on checkout silently skips it and the build then
+      # fails to resolve `assets/desktop/icon.png?asset`. Force it here.
+      - name: Assets submodule
+        run: git -c submodule.assets.update=checkout submodule update --init --force assets
 
       - name: Node
         uses: actions/setup-node@v4
@@ -45,12 +49,15 @@ jobs:
 
       - name: Build installer
         shell: pwsh
-        # Only the Windows makers: the repo also configures the Flatpak maker,
-        # which cannot run on a Windows runner.
+        # Only the Windows makers: the repo also configures the Flatpak maker.
+        # Names are the *maker* names ("squirrel", "zip"), not the package names,
+        # so forge reuses the instances configured in forge.config.ts; a bare
+        # `@electron-forge/...` token is also parsed by PowerShell as splatting
+        # and silently dropped. Hence the quoted, comma-separated argument.
         run: |
           npx electron-forge make --platform=win32 --arch=x64 `
-            --targets @electron-forge/maker-squirrel `
-            --targets @electron-forge/maker-zip 2>&1 | Tee-Object -FilePath make.log
+            --targets "squirrel,zip" 2>&1 |
+            Tee-Object -FilePath make.log
 
       - name: List artifacts
         shell: pwsh
