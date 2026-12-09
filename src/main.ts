@@ -15,7 +15,8 @@ import {
   registerProtocol,
 } from "./native/deepLink";
 import { initDiscordRpc } from "./native/discordRpc";
-import { initTray } from "./native/tray";
+import { initTray, refreshTrayMenu } from "./native/tray";
+import { registerUpdateIpc, startUpdateChecks } from "./native/update";
 import { destroyVirtualMic, initVirtualMic } from "./native/virtualMic";
 import { BUILD_URL, createMainWindow, mainWindow } from "./native/window";
 
@@ -112,6 +113,12 @@ if (acquiredLock) {
     if (process.platform === "win32") {
       app.setAppUserModelId("chat.stoat.notifications");
     }
+
+    // our fork: announce a newer release and keep checking while the app runs
+    registerUpdateIpc();
+    startUpdateChecks();
+    // the tray carries "Check for updates…" and a pending-update entry
+    refreshTrayMenu();
   });
 
   // Focus the window if we try to launch again, following any stoat:// link

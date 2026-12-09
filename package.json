@@ -1,9 +1,9 @@
 {
   "name": "stoat-desktop",
   "productName": "stoat-desktop",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "main": ".vite/build/main.js",
-  "repository": "stoatchat/desktop",
+  "repository": "touzenesmy/stoat-desktop",
   "scripts": {
     "start": "electron-forge start -- --no-sandbox",
     "package": "electron-forge package",

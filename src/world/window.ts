@@ -25,6 +25,18 @@ contextBridge.exposeInMainWorld("native", {
     desktop: () => version,
   },
 
+  // fork: lets the web client show its own "update available" banner when the
+  // GitHub check finds a newer release (no token, public repo only)
+  checkForUpdates: () =>
+    ipcRenderer.invoke("update:check") as Promise<{
+      available: boolean;
+      current: string;
+      latest?: string;
+      url?: string;
+      notes?: string;
+    }>,
+  openUpdatePage: () => ipcRenderer.invoke("update:open"),
+
   minimise: () => ipcRenderer.send("minimise"),
   maximise: () => ipcRenderer.send("maximise"),
   close: () => ipcRenderer.send("close"),

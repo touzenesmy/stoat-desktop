@@ -4,6 +4,7 @@ import trayIconAsset from "../../assets/desktop/icon.png?asset";
 import macOsTrayIconAsset from "../../assets/desktop/iconTemplate.png?asset";
 import { version } from "../../package.json";
 
+import { checkForUpdates, openUpdatePage, pendingUpdate, promptUpdate } from "./update";
 import { mainWindow, quitApp } from "./window";
 
 // internal tray state
@@ -37,6 +38,10 @@ export function initTray() {
   });
 }
 
+export function refreshTrayMenu() {
+  updateTrayMenu();
+}
+
 export function updateTrayMenu() {
   tray!.setContextMenu(
     Menu.buildFromTemplate([
@@ -53,6 +58,36 @@ export function updateTrayMenu() {
         ]),
       },
       { type: "separator" },
+      // our fork: a visible update entry only while one is actually available
+      ...(pendingUpdate()
+        ? [
+            {
+              label: `Update available (${pendingUpdate()!.latest})`,
+              type: "normal" as const,
+              click: openUpdatePage,
+            },
+          ]
+        : [
+            {
+              label: "Check for updates…",
+              type: "normal" as const,
+              click() {
+                void checkForUpdates().then((info) => {
+                  if (info.available) promptUpdate(info);
+                  else
+                    // nothing to install: say so instead of leaving the click dead
+                    import("electron").then(({ dialog }) =>
+                      dialog.showMessageBox({
+                        type: "info",
+                        title: "No updates",
+                        message: `Stoat ${version} is up to date.`,
+                        buttons: ["OK"],
+                      }),
+                    );
+                });
+              },
+            },
+          ]),
       {
         label: mainWindow.isVisible() ? "Hide App" : "Show App",
         type: "normal",
