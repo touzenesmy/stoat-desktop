@@ -15,3 +15,8 @@ export function isQuitting(): boolean {
 export function beginQuit(): void {
   quitting = true;
 }
+
+/** Undo `beginQuit()` when the thing we were quitting for did not happen. */
+export function cancelQuit(): void {
+  quitting = false;
+}

@@ -23,7 +23,7 @@ import path from "node:path";
 
 import { BrowserWindow, app, autoUpdater, ipcMain, shell } from "electron";
 
-import { beginQuit } from "./quitState";
+import { beginQuit, cancelQuit } from "./quitState";
 
 export const UPDATE_REPO = "touzenesmy/stoat-desktop";
 
@@ -52,6 +52,8 @@ export interface UpdateState {
 let state: UpdateState = { phase: "idle", current: "" };
 let feedStarted = false;
 let restarting = false;
+// watchdog for "installing" when the install has not even started (feed dead)
+let installTimer: NodeJS.Timeout | undefined;
 // set when the user clicks retry: the next `update-downloaded` installs at once
 let installRequested = false;
 // a version that failed to install; the feed must not overwrite `failed` with
@@ -79,14 +81,19 @@ function readMarker(): Marker | null {
   }
 }
 
-function writeMarker(to: string): void {
+/** Returns false when userData is not writable: the outcome report is then lost. */
+function writeMarker(to: string): boolean {
   try {
     fs.mkdirSync(path.dirname(markerPath()), { recursive: true });
     fs.writeFileSync(
       markerPath(),
       JSON.stringify({ from: app.getVersion(), to, at: Date.now() }),
     );
-  } catch (_) {}
+    return true;
+  } catch (e) {
+    console.warn("update: cannot write the pending marker —", String(e).slice(0, 120));
+    return false;
+  }
 }
 
 function clearMarker(): void {
@@ -99,7 +106,7 @@ function clearMarker(): void {
 function logCandidates(): string[] {
   const local = process.env.LOCALAPPDATA || "";
   const candidates = [
-    path.join(path.dirname(app.getPath("exe")), "..", "..", "Squirrel.log"),
+    path.join(path.dirname(app.getPath("exe")), "..", "Squirrel.log"),
     local ? path.join(local, "Stoat", "Squirrel.log") : "",
     local ? path.join(local, "SquirrelTemp", "Squirrel.log") : "",
   ];
@@ -127,8 +134,11 @@ function lastSquirrelError(): string | undefined {
       .split(/\r?\n/)
       .map((l) => l.replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d> /, "").trim())
       .filter(Boolean);
-    const bad = lines.filter((l) => /error|exception|failed|could not|denied/i.test(l));
-    const line = (bad[bad.length - 1] || lines[lines.length - 1] || "").replace(
+    // the log is shared between apps and runs: only the last section counts
+    const start = lines.map((l) => /Starting Squirrel Updater/i.test(l)).lastIndexOf(true);
+    const section = start >= 0 ? lines.slice(start) : lines;
+    const bad = section.filter((l) => /error|exception|failed|could not|denied/i.test(l));
+    const line = (bad[bad.length - 1] || section[section.length - 1] || "").replace(
       /^\s+at\s+.*$/,
       "",
     );
@@ -136,10 +146,6 @@ function lastSquirrelError(): string | undefined {
   } catch (_) {
     return undefined;
   }
-}
-
-export function updateLogPath(): string | null {
-  return newestLog();
 }
 
 function stateUrl(latest?: string): string {
@@ -191,11 +197,11 @@ export function isNewer(latest: string, current: string): boolean {
 function reconcileLastAttempt(): void {
   const marker = readMarker();
   if (!marker) return;
-  clearMarker();
   const current = app.getVersion();
   if (!isNewer(marker.to, current)) {
     // we came back up on (or past) the target: report it, then let it fade
     publish({ phase: "updated", current, latest: marker.to });
+    clearMarker();
     return;
   }
   failedVersion = marker.to;
@@ -206,6 +212,7 @@ function reconcileLastAttempt(): void {
     url: `${UPDATE_FEED}/`,
     error: lastSquirrelError(),
   });
+  clearMarker();
 }
 
 /** GitHub check — the whole updater off Windows, a fallback elsewhere. */
@@ -264,6 +271,37 @@ export function openUpdateLog(): void {
   else openUpdatePage();
 }
 
+/** Back out of "installing" — the overlay must never be a dead end. */
+function revertToFailed(reason: string, target?: string): void {
+  if (installTimer) {
+    clearTimeout(installTimer);
+    installTimer = undefined;
+  }
+  installRequested = false;
+  restarting = false;
+  cancelQuit();
+  const latest = String(target || state.latest || "").trim();
+  if (latest) failedVersion = latest;
+  publish({
+    phase: "failed",
+    current: app.getVersion(),
+    latest,
+    url: `${UPDATE_FEED}/`,
+    error: reason.slice(0, 200),
+  });
+}
+
+/** If nothing has happened after this long, the install is not going to. */
+function armInstallTimeout(target?: string): void {
+  if (installTimer) clearTimeout(installTimer);
+  installTimer = setTimeout(() => {
+    installTimer = undefined;
+    if (state.phase !== "installing") return;
+    revertToFailed("the update did not start — the feed did not answer", target);
+  }, 20000);
+  installTimer.unref?.();
+}
+
 /**
  * Quit so Squirrel can replace the files, keeping the window up long enough for
  * the renderer to paint the "installing" overlay, and hard-exiting if the quit
@@ -275,8 +313,12 @@ function startInstall(latest?: string): void {
   installRequested = false;
 
   const target = String(latest || state.latest || "").trim();
-  if (target) writeMarker(target);
+  if (target && !writeMarker(target)) {
+    // without the marker the next launch cannot report the outcome; say so now
+    console.warn("update: installing without an outcome marker");
+  }
   publish({ phase: "installing", current: app.getVersion(), latest: target });
+  armInstallTimeout(target);
 
   // let the overlay paint before the window goes away
   setTimeout(() => {
@@ -285,17 +327,13 @@ function startInstall(latest?: string): void {
     try {
       autoUpdater.quitAndInstall();
     } catch (e) {
-      restarting = false;
       clearMarker();
-      failedVersion = target || null;
-      publish({
-        phase: "failed",
-        current: app.getVersion(),
-        latest: target,
-        url: `${UPDATE_FEED}/`,
-        error: `quitAndInstall: ${String(e).slice(0, 160)}`,
-      });
+      revertToFailed(`quitAndInstall: ${String(e).slice(0, 160)}`, target);
       return;
+    }
+    if (installTimer) {
+      clearTimeout(installTimer);
+      installTimer = undefined;
     }
     // If we are still running a few seconds later, the window hid instead of
     // closing or some other handler stalled the quit: exit anyway. Update.exe is
@@ -314,20 +352,16 @@ export function restartForUpdate(): void {
   }
   if (state.phase === "failed") {
     // the package may or may not still be cached: ask the feed, and install the
-    // moment it hands us one again (see the update-downloaded handler)
+    // moment it hands us one again (see the update-downloaded handler). A dead
+    // feed must not leave the UI on "Installing…" forever, hence the timeout.
     installRequested = true;
     restarting = false;
     publish({ phase: "installing", current: app.getVersion(), latest: state.latest });
+    armInstallTimeout(state.latest);
     try {
       autoUpdater.checkForUpdates();
     } catch (e) {
-      installRequested = false;
-      failedVersion = state.latest || null;
-      publish({
-        ...state,
-        phase: "failed",
-        error: `checkForUpdates: ${String(e).slice(0, 160)}`,
-      });
+      revertToFailed(`checkForUpdates: ${String(e).slice(0, 160)}`, state.latest);
     }
     return;
   }
@@ -371,14 +405,23 @@ function startFeedUpdater(): void {
     console.warn("update: cannot set feed", String(e).slice(0, 120));
     return;
   }
-  autoUpdater.on("error", (e) =>
-    console.warn("update: feed error —", String(e).slice(0, 160)),
-  );
+  autoUpdater.on("error", (e) => {
+    const message = String(e).slice(0, 160);
+    console.warn("update: feed error —", message);
+    // a retry that never gets an answer used to stay on "Installing…" for good
+    if (state.phase === "installing" || installRequested) {
+      revertToFailed(`feed: ${message}`);
+    }
+  });
   autoUpdater.on(
     "update-downloaded",
     (_ev: unknown, _notes: unknown, version: string) => {
       const latest = String(version || "").trim() || undefined;
       if (installRequested) {
+        if (installTimer) {
+          clearTimeout(installTimer);
+          installTimer = undefined;
+        }
         startInstall(latest);
         return;
       }
