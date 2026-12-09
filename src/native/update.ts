@@ -49,20 +49,40 @@ export async function checkForUpdates(): Promise<UpdateInfo> {
         },
       },
     );
-    if (!res.ok) return { available: false, current };
-    const rel = (await res.json()) as {
-      tag_name?: string;
-      name?: string;
-      html_url?: string;
-      body?: string;
-    };
-    const latest = String(rel.tag_name || rel.name || "").trim();
-    const url = rel.html_url || `https://github.com/${UPDATE_REPO}/releases/latest`;
+    // Releases are the rich path (assets, notes). If there is no release yet, a
+    // plain tag is enough to announce a new version — tags are pushed with git,
+    // so the whole pipeline needs no API token.
+    let latest = "";
+    let url = `https://github.com/${UPDATE_REPO}/releases`;
+    let notes = "";
+    if (res.ok) {
+      const rel = (await res.json()) as {
+        tag_name?: string;
+        name?: string;
+        html_url?: string;
+        body?: string;
+      };
+      latest = String(rel.tag_name || rel.name || "").trim();
+      url = rel.html_url || `https://github.com/${UPDATE_REPO}/releases/latest`;
+      notes = rel.body || "";
+    }
+    if (!latest) {
+      const tagRes = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/tags?per_page=1`, {
+        headers: {
+          "User-Agent": `stoat-desktop/${current}`,
+          Accept: "application/vnd.github+json",
+        },
+      });
+      if (!tagRes.ok) return { available: false, current };
+      const tags = (await tagRes.json()) as { name?: string }[];
+      latest = String(tags?.[0]?.name || "").trim();
+      if (latest) url = `https://github.com/${UPDATE_REPO}/releases/tag/${latest}`;
+    }
     if (!latest || !isNewer(latest, current)) {
       pending = null;
       return { available: false, current, latest, url };
     }
-    pending = { available: true, current, latest, url, notes: (rel.body || "").slice(0, 600) };
+    pending = { available: true, current, latest, url, notes: notes.slice(0, 600) };
     return pending;
   } catch {
     return { available: false, current };
