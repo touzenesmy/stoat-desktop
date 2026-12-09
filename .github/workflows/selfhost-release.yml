@@ -44,7 +44,13 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Build installer
-        run: npm run make
+        shell: pwsh
+        # Only the Windows makers: the repo also configures the Flatpak maker,
+        # which cannot run on a Windows runner.
+        run: |
+          npx electron-forge make --platform=win32 --arch=x64 `
+            --targets @electron-forge/maker-squirrel `
+            --targets @electron-forge/maker-zip 2>&1 | Tee-Object -FilePath make.log
 
       - name: List artifacts
         shell: pwsh
@@ -62,6 +68,17 @@ jobs:
             out/make/squirrel.windows/x64/*.nupkg
             out/make/squirrel.windows/x64/RELEASES
             out/make/zip/**/*.zip
+
+      - name: Publish the build log on failure
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-log-${{ github.run_id }}
+          name: CI build log (failed run ${{ github.run_id }})
+          body: "Public copy of the failed build log so it can be read without authentication."
+          files: make.log
+          draft: false
+          generate_release_notes: false
 
       - name: Keep artifacts too
         uses: actions/upload-artifact@v4
