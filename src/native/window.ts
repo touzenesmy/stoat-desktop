@@ -15,6 +15,7 @@ import windowIconAsset from "../../assets/desktop/icon.png?asset";
 
 import { config } from "./config";
 import { updateTrayMenu } from "./tray";
+import { beginQuit, isQuitting } from "./quitState";
 import { startVirtualMic } from "./virtualMic";
 
 // global reference to main window
@@ -27,8 +28,6 @@ export const BUILD_URL = new URL(
     : /*MAIN_WINDOW_VITE_DEV_SERVER_URL ??*/ "https://discord.boukouro.com/app",
 );
 
-// internal window state
-let shouldQuit = false;
 
 // load the window icon
 const windowIcon = nativeImage.createFromDataURL(windowIconAsset);
@@ -105,7 +104,7 @@ export function createMainWindow() {
 
   // minimise window to tray
   mainWindow.on("close", (event) => {
-    if (!shouldQuit && config.minimiseToTray) {
+    if (!isQuitting() && config.minimiseToTray) {
       event.preventDefault();
       mainWindow.hide();
     }
@@ -312,7 +311,7 @@ export function windowAlive(): boolean {
  * quitting — that race is exactly how the window ends up destroyed.
  */
 export function focusMainWindow() {
-  if (shouldQuit) return;
+  if (isQuitting()) return;
   if (!windowAlive()) {
     // recreate, then show it: createMainWindow() honours startMinimisedToTray
     // and --hidden, which would leave the user with a tray icon and no window
@@ -328,12 +327,12 @@ export function focusMainWindow() {
  * Quit the entire app
  */
 export function quitApp() {
-  shouldQuit = true;
+  beginQuit();
   if (windowAlive()) mainWindow.close();
   else app.quit();
 }
 
 // Ensure global app quit works properly
 app.on("before-quit", () => {
-  shouldQuit = true;
+  beginQuit();
 });

@@ -4,7 +4,13 @@ import trayIconAsset from "../../assets/desktop/icon.png?asset";
 import macOsTrayIconAsset from "../../assets/desktop/iconTemplate.png?asset";
 import { version } from "../../package.json";
 
-import { checkNow, openUpdatePage, restartForUpdate, updateState } from "./update";
+import {
+  checkNow,
+  openUpdateLog,
+  openUpdatePage,
+  restartForUpdate,
+  updateState,
+} from "./update";
 import { focusMainWindow, mainWindow, quitApp, windowAlive } from "./window";
 
 // internal tray state
@@ -57,32 +63,50 @@ export function updateTrayMenu() {
         ]),
       },
       { type: "separator" },
-      // our fork: the same action as the in-app button — install and restart
-      // when a build is already downloaded, open the page when one is only
-      // known to exist (off Windows)
-      ...(updateState().phase === "downloaded"
-        ? [
+      // our fork: the same action as the in-app button, plus the two outcomes
+      // that used to be silent (an install that failed, one that worked)
+      ...(() => {
+        const { phase, latest } = updateState();
+        if (phase === "installing")
+          return [
             {
-              label: `Restart to update (${updateState().latest || "new version"})`,
+              label: `Installing ${latest || "update"}…`,
+              type: "normal" as const,
+              enabled: false,
+            },
+          ];
+        if (phase === "failed")
+          return [
+            {
+              label: `Update failed (${latest || "unknown"}) — open log`,
+              type: "normal" as const,
+              click: openUpdateLog,
+            },
+          ];
+        if (phase === "downloaded")
+          return [
+            {
+              label: `Restart to update (${latest || "new version"})`,
               type: "normal" as const,
               click: restartForUpdate,
             },
-          ]
-        : updateState().phase === "available"
-          ? [
-              {
-                label: `Update available (${updateState().latest})`,
-                type: "normal" as const,
-                click: openUpdatePage,
-              },
-            ]
-          : [
-              {
-                label: "Check for updates…",
-                type: "normal" as const,
-                click: checkNow,
-              },
-            ]),
+          ];
+        if (phase === "available")
+          return [
+            {
+              label: `Update available (${latest})`,
+              type: "normal" as const,
+              click: openUpdatePage,
+            },
+          ];
+        return [
+          {
+            label: "Check for updates…",
+            type: "normal" as const,
+            click: checkNow,
+          },
+        ];
+      })(),
       {
         label: windowAlive() && mainWindow.isVisible() ? "Hide App" : "Show App",
         type: "normal",

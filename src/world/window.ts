@@ -2,6 +2,16 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import { version } from "../../package.json";
 
+// mirrors UpdateState in src/native/update.ts (kept local: the preload must not
+// pull main-process modules into its bundle)
+interface DesktopUpdateState {
+  phase: "idle" | "available" | "downloaded" | "installing" | "failed" | "updated";
+  current: string;
+  latest?: string;
+  url?: string;
+  error?: string;
+}
+
 // stoat:// links wait in the main process until the app is ready for them,
 // so a reload before then loses nothing
 let onNavigate: ((path: string) => void) | undefined;
@@ -27,16 +37,10 @@ contextBridge.exposeInMainWorld("native", {
 
   // fork: the in-app update button (patch-web/patch-update.js). The shell never
   // shows a dialog: it publishes its state here and the renderer draws a button.
-  // `phase` is "downloaded" (click = install + restart), "available" (click =
-  // open the releases page) or "idle".
+  //   idle | available | downloaded | installing | failed | updated
   update: {
     state: () =>
-      ipcRenderer.invoke("update:state") as Promise<{
-        phase: "idle" | "downloaded" | "available";
-        current: string;
-        latest?: string;
-        url?: string;
-      }>,
+      ipcRenderer.invoke("update:state") as Promise<DesktopUpdateState>,
     check: () =>
       ipcRenderer.invoke("update:check") as Promise<{
         available: boolean;
@@ -44,27 +48,14 @@ contextBridge.exposeInMainWorld("native", {
         latest?: string;
         url?: string;
       }>,
-    onState: (
-      callback: (state: {
-        phase: "idle" | "downloaded" | "available";
-        current: string;
-        latest?: string;
-        url?: string;
-      }) => void,
-    ) => {
-      const handler = (
-        _event: unknown,
-        next: {
-          phase: "idle" | "downloaded" | "available";
-          current: string;
-          latest?: string;
-          url?: string;
-        },
-      ) => callback(next);
-      ipcRenderer.on("update:state", handler);
+    onState: (callback: (state: DesktopUpdateState) => void) => {
+      ipcRenderer.on("update:state", (_event, next: DesktopUpdateState) =>
+        callback(next),
+      );
     },
     restart: () => ipcRenderer.invoke("update:restart"),
     openPage: () => ipcRenderer.invoke("update:open"),
+    openLog: () => ipcRenderer.invoke("update:openLog"),
   },
 
   minimise: () => ipcRenderer.send("minimise"),
