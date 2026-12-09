@@ -4,7 +4,7 @@ import trayIconAsset from "../../assets/desktop/icon.png?asset";
 import macOsTrayIconAsset from "../../assets/desktop/iconTemplate.png?asset";
 import { version } from "../../package.json";
 
-import { checkForUpdates, openUpdatePage, pendingUpdate, promptUpdate } from "./update";
+import { checkNow, openUpdatePage, pendingUpdate } from "./update";
 import { mainWindow, quitApp } from "./window";
 
 // internal tray state
@@ -71,21 +71,7 @@ export function updateTrayMenu() {
             {
               label: "Check for updates…",
               type: "normal" as const,
-              click() {
-                void checkForUpdates().then((info) => {
-                  if (info.available) promptUpdate(info);
-                  else
-                    // nothing to install: say so instead of leaving the click dead
-                    import("electron").then(({ dialog }) =>
-                      dialog.showMessageBox({
-                        type: "info",
-                        title: "No updates",
-                        message: `Stoat ${version} is up to date.`,
-                        buttons: ["OK"],
-                      }),
-                    );
-                });
-              },
+              click: checkNow,
             },
           ]),
       {

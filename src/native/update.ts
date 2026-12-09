@@ -5,9 +5,16 @@
 // why the fork must stay a public repository. A newer release pops a dialog with
 // a Download button (and a tray entry while the update is pending). Seamless
 // in-place updating stays with `update-electron-app` (Squirrel) in main.ts.
-import { app, dialog, ipcMain, shell } from "electron";
+import { app, autoUpdater, dialog, ipcMain, shell } from "electron";
 
 export const UPDATE_REPO = "touzenesmy/stoat-desktop";
+
+// Self-hosted Squirrel feed: the directory that holds RELEASES and the newest
+// .nupkg (published from the same build that produced this app).
+export const UPDATE_FEED = "https://discord.boukouro.com/stoat-assets/stoat-updates";
+
+let readyVersion: string | null = null;
+let feedStarted = false;
 
 export interface UpdateInfo {
   available: boolean;
@@ -119,13 +126,75 @@ export function promptUpdate(info: UpdateInfo): void {
     });
 }
 
+/** Ask the feed now (used by the tray item). */
+export function checkNow(): void {
+  if (process.platform === "win32") {
+    if (readyVersion) { promptRestart(readyVersion); return; }
+    try { autoUpdater.checkForUpdates(); } catch (_) {
+      void dialog.showMessageBox({ type: "info", title: "No updates", message: `Stoat ${app.getVersion()} is up to date.`, buttons: ["OK"] });
+    }
+    return;
+  }
+  void checkForUpdates().then((info) => {
+    if (info.available) promptUpdate(info);
+    else {
+      void dialog.showMessageBox({ type: "info", title: "No updates", message: `Stoat ${app.getVersion()} is up to date.`, buttons: ["OK"] });
+    }
+  });
+}
+
 export function registerUpdateIpc(): void {
   ipcMain.handle("update:check", () => checkForUpdates());
   ipcMain.handle("update:open", () => openUpdatePage());
 }
 
-/** Check shortly after launch, then every six hours (public API rate limits). */
+function startFeedUpdater(onFound?: () => void): void {
+  if (feedStarted) return;
+  feedStarted = true;
+  try {
+    autoUpdater.setFeedURL({ url: UPDATE_FEED });
+  } catch (e) {
+    console.warn("update: cannot set feed", String(e).slice(0, 120));
+    return;
+  }
+  autoUpdater.on("error", (e) => console.warn("update: feed error —", String(e).slice(0, 160)));
+  autoUpdater.on("update-downloaded", (_ev, _notes, version) => {
+    readyVersion = String(version || "new version");
+    pending = { available: true, current: app.getVersion(), latest: readyVersion, url: `${UPDATE_FEED}/` };
+    try { onFound?.(); } catch (_) {}
+    promptRestart(readyVersion);
+  });
+  const check = () => {
+    try { autoUpdater.checkForUpdates(); } catch (_) {}
+  };
+  setTimeout(check, 10000);
+  setInterval(check, 6 * 60 * 60 * 1000);
+}
+
+function promptRestart(version: string): void {
+  void dialog
+    .showMessageBox({
+      type: "info",
+      title: "Update ready",
+      message: `Stoat ${version} has been downloaded`,
+      detail: "Restart the app to finish installing it.",
+      buttons: ["Restart now", "Later"],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    .then(({ response }) => {
+      if (response === 0) {
+        try { autoUpdater.quitAndInstall(); } catch (_) {}
+      }
+    });
+}
+
+/** Windows: Squirrel feed (downloads and installs). Elsewhere: GitHub tags. */
 export function startUpdateChecks(onFound?: () => void): void {
+  if (process.platform === "win32") {
+    startFeedUpdater(onFound);
+    return;
+  }
   const run = () => {
     checkForUpdates()
       .then((info) => {
