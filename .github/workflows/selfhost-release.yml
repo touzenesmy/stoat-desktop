@@ -1,0 +1,74 @@
+# Builds the self-host fork's Windows installer on a tag push.
+#
+# Runs on GitHub's own Windows machine, so the project never needs a local
+# Windows toolchain (no wine/Mono container). Uses only the automatic
+# GITHUB_TOKEN — there are no stored secrets in this repository.
+#
+# Output: a GitHub release for the tag carrying
+#   - stoat-desktop-setup.exe     (the installer)
+#   - Stoat-<version>-full.nupkg  (Squirrel package)
+#   - RELEASES                    (Squirrel feed manifest)
+# Those last two are exactly what the app's update feed needs; copy them to the
+# Caddy feed directory (/stoat-assets/stoat-updates/) to publish the update.
+name: selfhost release (windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Build installer
+        run: npm run make
+
+      - name: List artifacts
+        shell: pwsh
+        run: Get-ChildItem -Recurse out/make | Where-Object { -not $_.PSIsContainer } | Select-Object FullName, Length
+
+      - name: Publish release
+        # The tag push that started us is the release; assets are the installer
+        # and the Squirrel feed files. No secrets: GITHUB_TOKEN is automatic.
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: false
+          generate_release_notes: true
+          files: |
+            out/make/squirrel.windows/x64/*.exe
+            out/make/squirrel.windows/x64/*.nupkg
+            out/make/squirrel.windows/x64/RELEASES
+            out/make/zip/**/*.zip
+
+      - name: Keep artifacts too
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            out/make/squirrel.windows/x64/*.exe
+            out/make/squirrel.windows/x64/*.nupkg
+            out/make/squirrel.windows/x64/RELEASES
+          if-no-files-found: error
