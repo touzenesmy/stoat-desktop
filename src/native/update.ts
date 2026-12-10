@@ -531,23 +531,27 @@ function relaunchInstalled(target?: string): void {
   publish({ phase: "installing", current: app.getVersion(), latest });
   armInstallTimeout(latest);
 
-  beginQuit();
-  // Electron starts a helper for this straight away; it waits for us to exit and
-  // then runs `Update.exe --processStart`, so the new build comes up by itself.
-  app.relaunch({ execPath: updateExe, args: ["--processStart", exeName] });
+  // let the "installing" overlay paint before the window goes away; quitting in
+  // the same tick as the publish means the user never sees it (1.2 s, as the
+  // startInstall path above)
+  setTimeout(() => {
+    beginQuit();
+    // Electron starts a helper for this straight away; it waits for us to exit
+    // and then runs `Update.exe --processStart`, so the new build comes up by
+    // itself.
+    app.relaunch({ execPath: updateExe, args: ["--processStart", exeName] });
 
-  // Quit the normal way (1.6.15 did exactly this and it worked): the quit flag is
-  // already set, so the close handler really closes the window, window-all-closed
-  // fires, and the before-quit/will-quit chain runs. Relying on an unref'd timer
-  // alone is what made 1.6.16 open the new build only when the user closed Stoat
-  // by hand — the app never exited on its own.
-  app.quit();
+    // Quit the normal way (1.6.15 did exactly this and it worked): the quit flag
+    // is already set, so the close handler really closes the window,
+    // window-all-closed fires, and the before-quit/will-quit chain runs. Relying
+    // on a timer alone is what made 1.6.16 open the new build only when the user
+    // closed Stoat by hand — the app never exited on its own.
+    app.quit();
 
-  // last resort, and deliberately NOT unref'd: if some handler stalls the quit,
-  // die anyway so the waiting relaunch helper can start the new version. Two
-  // seconds is enough for the normal chain (window close -> window-all-closed ->
-  // will-quit) and keeps the user from staring at the overlay.
-  setTimeout(() => app.exit(0), 2000);
+    // last resort, deliberately NOT unref'd: if some handler stalls the quit, die
+    // anyway so the waiting relaunch helper can start the new version
+    setTimeout(() => app.exit(0), 2000);
+  }, 1200);
 }
 
 /** Click on the button: restart into the new build (no confirmation). */
