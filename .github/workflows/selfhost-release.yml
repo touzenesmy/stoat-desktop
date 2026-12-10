@@ -61,8 +61,11 @@ jobs:
       - name: Install
         run: npm ci --no-audit --no-fund
 
-      - name: Type-check
-        run: npx tsc --noEmit
+      - name: Type-check and lint
+        # lint ran nowhere before, so a constant-condition error could ship green
+        run: |
+          npx tsc --noEmit
+          npx eslint src
 
       - name: Build installer
         shell: pwsh

@@ -51,13 +51,6 @@ contextBridge.exposeInMainWorld("native", {
   update: {
     state: () =>
       ipcRenderer.invoke("update:state") as Promise<DesktopUpdateState>,
-    check: () =>
-      ipcRenderer.invoke("update:check") as Promise<{
-        available: boolean;
-        current: string;
-        latest?: string;
-        url?: string;
-      }>,
     onState: (callback: (state: DesktopUpdateState) => void) => {
       ipcRenderer.on("update:state", (_event, next: DesktopUpdateState) =>
         callback(next),

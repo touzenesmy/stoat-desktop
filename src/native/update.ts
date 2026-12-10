@@ -32,8 +32,6 @@ import { BrowserWindow, app, autoUpdater, ipcMain, shell } from "electron";
 
 import { beginQuit, cancelQuit } from "./quitState";
 
-export const UPDATE_REPO = "touzenesmy/stoat-desktop";
-
 // Self-hosted Squirrel feed: the directory that holds RELEASES and the newest
 // .nupkg (published from the same build that produced this app).
 export const UPDATE_FEED =
@@ -181,7 +179,10 @@ function stripStamp(line: string): string {
       .replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d> /, "")
       // Update.exe writes the stamp with the machine's regional separators
       // (09/12/26, 09.12.26, …), so match the bracket, not the format
-      .replace(/^\[[^\]]+\]\s*(?:info|warn|error|debug|fatal|verbose)?:?\s*/i, "")
+      .replace(
+        /^\[[^\]]+\]\s*(?:info|warn|error|debug|fatal|verbose)?:?\s*/i,
+        "",
+      )
       .trim()
   );
 }
@@ -199,7 +200,9 @@ function lastSquirrelError(): string | undefined {
       .map((l) => l.trim())
       .filter(Boolean);
     const startRaw = raw
-      .map((l) => /Starting Squirrel|Starting CheckForUpdate|Starting Update/i.test(l))
+      .map((l) =>
+        /Starting Squirrel|Starting CheckForUpdate|Starting Update/i.test(l),
+      )
       .lastIndexOf(true);
     const sectionRaw = startRaw >= 0 ? raw.slice(startRaw) : raw;
     const bad = sectionRaw
@@ -218,12 +221,6 @@ function lastSquirrelError(): string | undefined {
 }
 
 // --- state plumbing -------------------------------------------------------
-
-function stateUrl(latest?: string): string {
-  return latest
-    ? `https://github.com/${UPDATE_REPO}/releases/tag/${latest}`
-    : `https://github.com/${UPDATE_REPO}/releases`;
-}
 
 /** Push the state to every window; the web patch re-renders from it. */
 function publish(next: UpdateState): void {
@@ -293,7 +290,10 @@ function installedVersions(): string[] {
   const root = installRoot();
   if (!root) return [];
   try {
-    const releases = fs.readFileSync(path.join(root, "packages", "RELEASES"), "utf8");
+    const releases = fs.readFileSync(
+      path.join(root, "packages", "RELEASES"),
+      "utf8",
+    );
     const fromReleases = releases
       .split(/\r?\n/)
       .map((line) => /-(\d+(?:\.\d+){1,3})-full\.nupkg/i.exec(line)?.[1] || "")
@@ -365,71 +365,8 @@ function reconcileLastAttempt(): void {
   clearMarker();
 }
 
-// --- GitHub check (non-Windows, and the manual check everywhere) ----------
-
-/** GitHub check: informational only (nothing is published for non-Windows). */
-export async function checkForUpdates(): Promise<{
-  available: boolean;
-  current: string;
-  latest?: string;
-  url?: string;
-}> {
-  const current = app.getVersion();
-  try {
-    const res = await fetch(
-      `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`,
-      {
-        headers: {
-          "User-Agent": `stoat-desktop/${current}`,
-          Accept: "application/vnd.github+json",
-        },
-      },
-    );
-    let latest = "";
-    if (res.ok) {
-      const rel = (await res.json()) as {
-        tag_name?: string;
-        name?: string;
-        assets?: { name?: string }[];
-      };
-      latest = String(rel.tag_name || rel.name || "").trim();
-      if (/^ci-log/i.test(latest)) latest = "";
-      // we only ship Windows builds: announcing a release that carries no
-      // installer would send non-Windows users to a page with nothing for them
-      const hasBuild = (rel.assets || []).some((a) =>
-        /\.(exe|nupkg|zip)$/i.test(String(a?.name || "")),
-      );
-      if (!hasBuild) latest = "";
-    }
-    if (!latest && false) {
-      const tagRes = await fetch(
-        `https://api.github.com/repos/${UPDATE_REPO}/tags?per_page=20`,
-        {
-          headers: {
-            "User-Agent": `stoat-desktop/${current}`,
-            Accept: "application/vnd.github+json",
-          },
-        },
-      );
-      if (!tagRes.ok) return { available: false, current };
-      // the API returns tags in creation order, not version order
-      const tags = (await tagRes.json()) as { name?: string }[];
-      const names = tags
-        .map((t) => String(t?.name || "").trim())
-        .filter((n) => /^v?\d+\.\d+\.\d+$/i.test(n));
-      for (const n of names) if (!latest || isNewer(n, latest)) latest = n;
-    }
-    if (!latest || !isNewer(latest, current)) {
-      return { available: false, current, latest };
-    }
-    return { available: true, current, latest, url: stateUrl(latest) };
-  } catch {
-    return { available: false, current };
-  }
-}
-
 export function openUpdatePage(): void {
-  void shell.openExternal(state.url || stateUrl(state.latest));
+  if (state.url) void shell.openExternal(state.url);
 }
 
 /**
@@ -580,23 +517,10 @@ export function checkNow(): void {
     }, 30000);
     return;
   }
-  publish({ phase: "checking", current: app.getVersion() });
-  void checkForUpdates().then((info) => {
-    if (!info.available) {
-      publishTransient({ phase: "uptodate", current: info.current }, 6000);
-      return;
-    }
-    publish({
-      phase: "available",
-      current: info.current,
-      latest: info.latest,
-      url: info.url,
-    });
-  });
+  // other platforms: nothing is published for them, so there is nothing to ask
 }
 
 export function registerUpdateIpc(): void {
-  ipcMain.handle("update:check", () => checkForUpdates());
   ipcMain.handle("update:open", () => openUpdatePage());
   ipcMain.handle("update:openLog", () => openUpdateLog());
   ipcMain.handle("update:state", () => updateState());
@@ -622,6 +546,21 @@ function startFeedUpdater(): void {
     console.warn("update: feed error —", message);
     if (state.phase === "installing") {
       revertToFailed(`feed: ${message}`);
+      return;
+    }
+    // A download that fails used to leave the pill and the tray on
+    // "Downloading…" for the rest of the session (and the manual check was
+    // refused in that phase). Any failure now leaves it.
+    const wasDownloading = state.phase === "downloading";
+    if (wasDownloading) {
+      if (checkTimer) {
+        clearTimeout(checkTimer);
+        checkTimer = undefined;
+      }
+      publishTransient(
+        { phase: "checkerror", current: app.getVersion(), error: message },
+        10000,
+      );
       return;
     }
     if (manualCheck) {
@@ -665,12 +604,10 @@ function startFeedUpdater(): void {
       checkTimer = undefined;
     }
     manualCheck = false;
-    publish({
-      phase: "downloading",
-      current: app.getVersion(),
-      latest: state.latest,
-      url: `${UPDATE_FEED}/`,
-    });
+    // No version here: Squirrel's Windows event carries none, and reusing the
+    // previous state's target showed a stale number ("Downloading 1.6.29" while
+    // 1.6.31 arrives). The name appears when update-downloaded reports it.
+    publish({ phase: "downloading", current: app.getVersion() });
   });
 
   autoUpdater.on("update-not-available", () => {
