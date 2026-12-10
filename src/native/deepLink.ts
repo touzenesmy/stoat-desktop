@@ -2,7 +2,8 @@ import path from "node:path";
 
 import { app, ipcMain } from "electron";
 
-import { createMainWindow, mainWindow } from "./window";
+import { isQuitting } from "./quitState";
+import { createMainWindow, mainWindow, windowAlive } from "./window";
 
 /**
  * Link scheme (stoat://)
@@ -54,8 +55,11 @@ let nextId = 0;
  * `stoat://` link in it
  */
 export function openDeepLink(link: string) {
+  // never resurrect a window while the app is quitting (an update restart
+  // closes windows as part of the quit)
+  if (isQuitting()) return;
   // A recreated window may start hidden (start minimised), so show it too
-  if (!mainWindow || mainWindow.isDestroyed()) createMainWindow();
+  if (!windowAlive()) createMainWindow();
   mainWindow.show();
   mainWindow.restore();
   mainWindow.focus();

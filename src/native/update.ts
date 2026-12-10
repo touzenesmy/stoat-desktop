@@ -2,22 +2,28 @@
 //
 // Two sources, neither of which carries a token or a key:
 //   - Windows: our own Squirrel feed (UPDATE_FEED) through Electron's
-//     `autoUpdater`, which downloads and installs in place.
+//     `autoUpdater`.
 //   - everything else: the public GitHub releases API of our repository (the
 //     fork must stay public for this to work anonymously).
 //
-// There is deliberately **no native dialog** here. The state is pushed to the
-// renderer, which draws the button injected by patch-web/patch-update.js:
+// What `update-downloaded` actually means on Windows (this drives everything
+// below): Electron emits it only after `Update.exe --update` has finished, i.e.
+// the new version is ALREADY on disk and the shim points at it. The only thing
+// left is to restart the app. That is why "failed" never means "nothing to
+// retry": it means the restart did not happen, and the retry is a restart — not
+// another feed query (the feed has nothing left to apply, so a re-check would
+// report "up to date" and stall the UI on a false reason).
 //
-//   idle        no update            -> no UI
-//   available   newer build exists   -> amber pill, click opens the page
-//   downloaded  package on disk      -> green pill, click installs + restarts
-//   installing  quit sequence running-> overlay, "Stoat will reopen"
-//   failed      the last attempt did not take -> red pill, click retries
-//   updated     the last attempt did take     -> green pill for 10 s
-//
-// `failed` and `updated` come from a marker file written before quitting, so an
-// install that silently does nothing can never look like success again.
+// Phases, all pushed to the renderer (patch-web/patch-update.js):
+//   idle       nothing on screen
+//   available  newer build exists   -> amber pill, click opens the releases page
+//   downloaded installed on disk     -> green pill, click restarts into it
+//   installing overlay while quitting
+//   failed     the last restart did not happen -> red pill, click restarts again
+//   updated    the last attempt worked          -> green pill, fades
+//   checking   a manual check is running        -> grey pill
+//   uptodate   a manual check found nothing     -> grey pill, fades
+//   checkerror the feed could not be reached    -> red pill, fades, log in tooltip
 import fs from "node:fs";
 import path from "node:path";
 
@@ -38,29 +44,33 @@ export type UpdatePhase =
   | "downloaded"
   | "installing"
   | "failed"
-  | "updated";
+  | "updated"
+  | "checking"
+  | "uptodate"
+  | "checkerror";
 
 export interface UpdateState {
   phase: UpdatePhase;
   current: string;
   latest?: string;
   url?: string;
-  /** one line from the Squirrel log, only for `failed` */
+  /** one line from the Squirrel log / feed, for `failed` and `checkerror` */
   error?: string;
 }
 
 let state: UpdateState = { phase: "idle", current: "" };
 let feedStarted = false;
 let restarting = false;
-// watchdog for "installing" when the install has not even started (feed dead)
-let installTimer: NodeJS.Timeout | undefined;
-// set when the user clicks retry: the next `update-downloaded` installs at once
 let installRequested = false;
-// a version that failed to install; the feed must not overwrite `failed` with
-// its own `downloaded` for the same target
 let failedVersion: string | null = null;
+let lastFeedError: string | undefined;
+let manualCheck = false;
+let installTimer: NodeJS.Timeout | undefined;
+let transientTimer: NodeJS.Timeout | undefined;
 
 let onChange: (() => void) | undefined;
+
+// --- outcome marker -------------------------------------------------------
 
 function markerPath(): string {
   return path.join(app.getPath("userData"), "update-pending.json");
@@ -91,7 +101,10 @@ function writeMarker(to: string): boolean {
     );
     return true;
   } catch (e) {
-    console.warn("update: cannot write the pending marker —", String(e).slice(0, 120));
+    console.warn(
+      "update: cannot write the pending marker —",
+      String(e).slice(0, 120),
+    );
     return false;
   }
 }
@@ -99,54 +112,101 @@ function writeMarker(to: string): boolean {
 function clearMarker(): void {
   try {
     fs.unlinkSync(markerPath());
-  } catch (_) {}
+  } catch (_) {
+    /* best effort */
+  }
 }
 
-/** Squirrel/Update.exe logs, newest first in practice; null when none exist. */
-function logCandidates(): string[] {
+// --- Squirrel logs --------------------------------------------------------
+
+/** `%LOCALAPPDATA%\Stoat` — where Update.exe lives and logs. */
+function installRoot(): string | null {
+  try {
+    const exeDir = path.dirname(app.getPath("exe"));
+    // Windows: %LOCALAPPDATA%\Stoat\app-1.6.14\stoat-desktop.exe (up twice);
+    // everywhere else the packaged layout is flat
+    return process.platform === "win32" ? path.dirname(exeDir) : exeDir;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Update.exe 2.0.1 names its log after the action it ran —
+ * `Squirrel-CheckForUpdate.log`, `Squirrel-Update.log`, … — all in the install
+ * root. Older Squirrel builds wrote `Squirrel.log` next to the app or in
+ * SquirrelTemp, so those are kept as fallbacks.
+ */
+function logFiles(): string[] {
+  const files: string[] = [];
+  const root = installRoot();
+  if (root) {
+    try {
+      for (const entry of fs.readdirSync(root)) {
+        if (/^Squirrel.*\.log$/i.test(entry))
+          files.push(path.join(root, entry));
+      }
+    } catch (_) {
+      /* best effort */
+    }
+  }
   const local = process.env.LOCALAPPDATA || "";
-  const candidates = [
-    path.join(path.dirname(app.getPath("exe")), "..", "Squirrel.log"),
-    local ? path.join(local, "Stoat", "Squirrel.log") : "",
-    local ? path.join(local, "SquirrelTemp", "Squirrel.log") : "",
-  ];
-  return candidates.filter(Boolean);
+  if (local) {
+    files.push(path.join(local, "SquirrelTemp", "Squirrel.log"));
+  }
+  return files;
 }
 
 function newestLog(): string | null {
   let best: { file: string; mtime: number } | null = null;
-  for (const file of logCandidates()) {
+  for (const file of logFiles()) {
     try {
       const st = fs.statSync(file);
       if (!best || st.mtimeMs > best.mtime) best = { file, mtime: st.mtimeMs };
-    } catch (_) {}
+    } catch (_) {
+      /* best effort */
+    }
   }
   return best?.file ?? null;
 }
 
-/** The one line worth showing: the last error Squirrel wrote, if any. */
+/** Strip both Squirrel timestamp formats from a log line. */
+function stripStamp(line: string): string {
+  return line
+    .replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d> /, "")
+    .replace(/^\[\d\d\/\d\d\/\d\d \d\d:\d\d:\d\d\]\s*(\w+):\s*/, "")
+    .trim();
+}
+
+/** The one line worth showing: the last error Update.exe wrote. */
 function lastSquirrelError(): string | undefined {
   const file = newestLog();
   if (!file) return undefined;
   try {
-    const tail = fs.readFileSync(file, "utf8").slice(-8000);
-    const lines = tail
-      .split(/\r?\n/)
-      .map((l) => l.replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d> /, "").trim())
-      .filter(Boolean);
-    // the log is shared between apps and runs: only the last section counts
-    const start = lines.map((l) => /Starting Squirrel Updater/i.test(l)).lastIndexOf(true);
+    const tail = fs.readFileSync(file, "utf8").slice(-12000);
+    const lines = tail.split(/\r?\n/).map(stripStamp).filter(Boolean);
+    // the log is shared between runs and actions: only the last one counts
+    const start = lines
+      .map((l) =>
+        /Starting Squirrel|Starting CheckForUpdate|Starting Update/i.test(l),
+      )
+      .lastIndexOf(true);
     const section = start >= 0 ? lines.slice(start) : lines;
-    const bad = section.filter((l) => /error|exception|failed|could not|denied/i.test(l));
-    const line = (bad[bad.length - 1] || section[section.length - 1] || "").replace(
-      /^\s+at\s+.*$/,
-      "",
+    const bad = section.filter((l) =>
+      /error|exception|failed|could not|cannot|denied|refus/i.test(l),
     );
+    const line = (
+      bad[bad.length - 1] ||
+      section[section.length - 1] ||
+      ""
+    ).replace(/^\s+at\s+.*$/, "");
     return line ? line.slice(0, 200) : undefined;
   } catch (_) {
     return undefined;
   }
 }
+
+// --- state plumbing -------------------------------------------------------
 
 function stateUrl(latest?: string): string {
   return latest
@@ -161,15 +221,36 @@ function publish(next: UpdateState): void {
     if (win.isDestroyed()) continue;
     try {
       win.webContents.send("update:state", state);
-    } catch (_) {}
+    } catch (_) {
+      /* best effort */
+    }
   }
   try {
     onChange?.();
-  } catch (_) {}
+  } catch (_) {
+    /* best effort */
+  }
+}
+
+/** Publish something the user only needs to read, then go back to idle. */
+function publishTransient(next: UpdateState, ms: number): void {
+  if (transientTimer) clearTimeout(transientTimer);
+  publish(next);
+  transientTimer = setTimeout(() => {
+    transientTimer = undefined;
+    if (state.phase === next.phase) {
+      publish({ phase: "idle", current: app.getVersion() });
+    }
+  }, ms);
+  transientTimer.unref?.();
 }
 
 export function updateState(): UpdateState {
   return state;
+}
+
+export function updateLastError(): string | undefined {
+  return lastFeedError;
 }
 
 /** Numeric comparison of the first three semver components (tags may have `v`). */
@@ -191,15 +272,15 @@ export function isNewer(latest: string, current: string): boolean {
 }
 
 /**
- * Did the install we started before quitting actually happen? This is what turns
- * a silent failure into a red button: the marker says which version we tried.
+ * Did the restart we started before quitting actually happen? A marker means
+ * "we asked to come back on X"; still running older than X means the restart did
+ * not happen — the files are usually already installed, so the fix is a restart.
  */
 function reconcileLastAttempt(): void {
   const marker = readMarker();
   if (!marker) return;
   const current = app.getVersion();
   if (!isNewer(marker.to, current)) {
-    // we came back up on (or past) the target: report it, then let it fade
     publish({ phase: "updated", current, latest: marker.to });
     clearMarker();
     return;
@@ -209,13 +290,14 @@ function reconcileLastAttempt(): void {
     phase: "failed",
     current,
     latest: marker.to,
-    url: `${UPDATE_FEED}/`,
-    error: lastSquirrelError(),
+    error:
+      lastSquirrelError() || "the app did not restart into the new version",
   });
   clearMarker();
 }
 
-/** GitHub check — the whole updater off Windows, a fallback elsewhere. */
+// --- GitHub check (non-Windows, and the manual check everywhere) ----------
+
 export async function checkForUpdates(): Promise<{
   available: boolean;
   current: string;
@@ -265,11 +347,26 @@ export function openUpdatePage(): void {
   void shell.openExternal(state.url || stateUrl(state.latest));
 }
 
+/**
+ * The log, if there is one. Never a URL: the failed state's url is the feed
+ * folder, which a browser cannot render, so that "fallback" only showed an
+ * error page.
+ */
 export function openUpdateLog(): void {
   const file = newestLog();
-  if (file) void shell.openPath(file);
-  else openUpdatePage();
+  if (file) {
+    void shell.openPath(file);
+    return;
+  }
+  const root = installRoot();
+  if (root) {
+    void shell.openPath(root);
+    return;
+  }
+  openUpdatePage();
 }
+
+// --- installing -----------------------------------------------------------
 
 /** Back out of "installing" — the overlay must never be a dead end. */
 function revertToFailed(reason: string, target?: string): void {
@@ -291,21 +388,26 @@ function revertToFailed(reason: string, target?: string): void {
   });
 }
 
-/** If nothing has happened after this long, the install is not going to. */
+/** If the quit has not happened after this long, it is not going to. */
 function armInstallTimeout(target?: string): void {
   if (installTimer) clearTimeout(installTimer);
   installTimer = setTimeout(() => {
     installTimer = undefined;
     if (state.phase !== "installing") return;
-    revertToFailed("the update did not start — the feed did not answer", target);
-  }, 20000);
+    revertToFailed(
+      "the app did not restart — the update is on disk, so click Retry to restart into it",
+      target,
+    );
+  }, 10000);
   installTimer.unref?.();
 }
 
 /**
- * Quit so Squirrel can replace the files, keeping the window up long enough for
- * the renderer to paint the "installing" overlay, and hard-exiting if the quit
- * sequence is held up (a lingering process is exactly what stalled 1.6.9).
+ * Quit so the already-installed version can start, keeping the window up long
+ * enough for the renderer to paint the "installing" overlay, and hard-exiting if
+ * the quit sequence is held up (a lingering process is exactly what stalled
+ * 1.6.9: `quitAndInstall` closes windows first, and with minimise-to-tray the
+ * close handler only hid the window, so app.quit() never ran).
  */
 function startInstall(latest?: string): void {
   if (restarting) return;
@@ -314,16 +416,15 @@ function startInstall(latest?: string): void {
 
   const target = String(latest || state.latest || "").trim();
   if (target && !writeMarker(target)) {
-    // without the marker the next launch cannot report the outcome; say so now
-    console.warn("update: installing without an outcome marker");
+    console.warn("update: restarting without an outcome marker");
   }
   publish({ phase: "installing", current: app.getVersion(), latest: target });
   armInstallTimeout(target);
 
-  // let the overlay paint before the window goes away
   setTimeout(() => {
-    // the close handler turns "quit" into "hide to tray" unless this is set
     beginQuit();
+    // On Windows this does not throw: failures surface as 'error' events, which
+    // the handler below turns into the red pill.
     try {
       autoUpdater.quitAndInstall();
     } catch (e) {
@@ -331,54 +432,90 @@ function startInstall(latest?: string): void {
       revertToFailed(`quitAndInstall: ${String(e).slice(0, 160)}`, target);
       return;
     }
-    if (installTimer) {
-      clearTimeout(installTimer);
-      installTimer = undefined;
-    }
-    // If we are still running a few seconds later, the window hid instead of
-    // closing or some other handler stalled the quit: exit anyway. Update.exe is
-    // already waiting on this process, and leaving it alive blocks the install.
+    // Still alive a few seconds later means something held the quit: exit anyway.
+    // Update.exe is already waiting on this process.
     setTimeout(() => {
       app.exit(0);
     }, 5000).unref?.();
   }, 1200);
 }
 
-/** Click on the button: install and come back up (no confirmation). */
+/**
+ * Restart into the version that is already installed. `Update.exe` resolves the
+ * current install (the shim already points at it), so this works even when the
+ * feed has nothing left to offer.
+ */
+function relaunchInstalled(target?: string): void {
+  if (restarting) return;
+  const root = installRoot();
+  const updateExe = root ? path.join(root, "Update.exe") : "";
+  const exeName = path.basename(process.execPath);
+
+  if (!updateExe || !fs.existsSync(updateExe)) {
+    // a zip build: no Squirrel, nothing to relaunch through — re-check instead
+    autoUpdater.checkForUpdates();
+    return;
+  }
+
+  restarting = true;
+  const latest = String(target || state.latest || "").trim();
+  if (latest) writeMarker(latest);
+  publish({ phase: "installing", current: app.getVersion(), latest });
+  armInstallTimeout(latest);
+
+  beginQuit();
+  // relaunch through Update.exe, after this process is gone (no single-instance
+  // race: Electron spawns it when we exit)
+  app.relaunch({ execPath: updateExe, args: ["--processStart", exeName] });
+  setTimeout(() => app.exit(0), 600).unref?.();
+}
+
+/** Click on the button: restart into the new build (no confirmation). */
 export function restartForUpdate(): void {
   if (state.phase === "downloaded") {
     startInstall(state.latest);
     return;
   }
   if (state.phase === "failed") {
-    // the package may or may not still be cached: ask the feed, and install the
-    // moment it hands us one again (see the update-downloaded handler). A dead
-    // feed must not leave the UI on "Installing…" forever, hence the timeout.
-    installRequested = true;
-    restarting = false;
-    publish({ phase: "installing", current: app.getVersion(), latest: state.latest });
-    armInstallTimeout(state.latest);
-    try {
-      autoUpdater.checkForUpdates();
-    } catch (e) {
-      revertToFailed(`checkForUpdates: ${String(e).slice(0, 160)}`, state.latest);
-    }
+    relaunchInstalled(state.latest);
+    return;
+  }
+  if (state.phase === "checkerror") {
+    openUpdateLog();
     return;
   }
   openUpdatePage();
 }
 
-/** Ask the feed now — the tray's "Check for updates…" entry. */
+/** Tray "Check for updates…": say something whatever the outcome. */
 export function checkNow(): void {
+  if (state.phase === "downloaded" || state.phase === "installing") return;
   if (process.platform === "win32") {
-    if (state.phase === "downloaded" || state.phase === "installing") return;
+    manualCheck = true;
+    lastFeedError = undefined;
+    publish({ phase: "checking", current: app.getVersion() });
+    // the outcome arrives as 'update-not-available', 'update-downloaded' or 'error'
     try {
       autoUpdater.checkForUpdates();
-    } catch (_) {}
+    } catch (e) {
+      manualCheck = false;
+      publishTransient(
+        {
+          phase: "checkerror",
+          current: app.getVersion(),
+          error: `checkForUpdates: ${String(e).slice(0, 160)}`,
+        },
+        10000,
+      );
+    }
     return;
   }
+  publish({ phase: "checking", current: app.getVersion() });
   void checkForUpdates().then((info) => {
-    if (!info.available) return;
+    if (!info.available) {
+      publishTransient({ phase: "uptodate", current: info.current }, 6000);
+      return;
+    }
     publish({
       phase: "available",
       current: info.current,
@@ -396,52 +533,82 @@ export function registerUpdateIpc(): void {
   ipcMain.handle("update:restart", () => restartForUpdate());
 }
 
+// --- Windows feed ---------------------------------------------------------
+
 function startFeedUpdater(): void {
   if (feedStarted) return;
   feedStarted = true;
   try {
     autoUpdater.setFeedURL({ url: UPDATE_FEED });
   } catch (e) {
-    console.warn("update: cannot set feed", String(e).slice(0, 120));
+    lastFeedError = String(e).slice(0, 160);
+    console.warn("update: cannot set feed", lastFeedError);
     return;
   }
+
   autoUpdater.on("error", (e) => {
     const message = String(e).slice(0, 160);
+    lastFeedError = message;
     console.warn("update: feed error —", message);
-    // a retry that never gets an answer used to stay on "Installing…" for good
     if (state.phase === "installing" || installRequested) {
       revertToFailed(`feed: ${message}`);
+      return;
+    }
+    if (manualCheck) {
+      manualCheck = false;
+      publishTransient(
+        { phase: "checkerror", current: app.getVersion(), error: message },
+        10000,
+      );
+      return;
+    }
+    // background failure: keep it visible in the tray, do not shout on screen
+    try {
+      onChange?.();
+    } catch (_) {
+      /* best effort */
     }
   });
-  autoUpdater.on(
-    "update-downloaded",
-    (_ev: unknown, _notes: unknown, version: string) => {
-      const latest = String(version || "").trim() || undefined;
-      if (installRequested) {
-        if (installTimer) {
-          clearTimeout(installTimer);
-          installTimer = undefined;
-        }
-        startInstall(latest);
-        return;
+
+  autoUpdater.on("update-downloaded", (_ev, _notes, version) => {
+    const latest = String(version || "").trim() || undefined;
+    manualCheck = false;
+    if (installRequested) {
+      if (installTimer) {
+        clearTimeout(installTimer);
+        installTimer = undefined;
       }
-      // do not paper over an attempt that failed for this same target
-      if (failedVersion && latest === failedVersion && state.phase === "failed") {
-        return;
-      }
-      publish({
-        phase: "downloaded",
-        current: app.getVersion(),
-        latest,
-        url: `${UPDATE_FEED}/`,
-      });
-    },
-  );
+      startInstall(latest);
+      return;
+    }
+    if (failedVersion && latest === failedVersion && state.phase === "failed") {
+      // keep the failure visible; a click restarts into it
+      return;
+    }
+    lastFeedError = undefined;
+    publish({
+      phase: "downloaded",
+      current: app.getVersion(),
+      latest,
+      url: `${UPDATE_FEED}/`,
+    });
+  });
+
+  autoUpdater.on("update-not-available", () => {
+    if (!manualCheck) return;
+    manualCheck = false;
+    publishTransient({ phase: "uptodate", current: app.getVersion() }, 6000);
+  });
+
   const check = () => {
-    if (state.phase === "installing") return;
+    // never run a check while a restart is pending: Squirrel allows one Update.exe
+    // at a time and a refused --processStart would close the app without relaunching
+    if (state.phase === "installing" || state.phase === "downloaded") return;
     try {
       autoUpdater.checkForUpdates();
-    } catch (_) {}
+    } catch (_) {
+      /* best effort */
+    }
   };
   setTimeout(check, 10000);
   setInterval(check, 6 * 60 * 60 * 1000);
@@ -450,10 +617,11 @@ function startFeedUpdater(): void {
 /** Windows: Squirrel feed (downloads and installs). Elsewhere: GitHub tags. */
 export function startUpdateChecks(onChangeCallback?: () => void): void {
   onChange = onChangeCallback;
-  // before anything can overwrite it: what did the last attempt do?
   try {
     reconcileLastAttempt();
-  } catch (_) {}
+  } catch (_) {
+    /* best effort */
+  }
 
   if (process.platform === "win32") {
     startFeedUpdater();

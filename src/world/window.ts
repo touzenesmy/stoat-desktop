@@ -5,7 +5,16 @@ import { version } from "../../package.json";
 // mirrors UpdateState in src/native/update.ts (kept local: the preload must not
 // pull main-process modules into its bundle)
 interface DesktopUpdateState {
-  phase: "idle" | "available" | "downloaded" | "installing" | "failed" | "updated";
+  phase:
+    | "idle"
+    | "available"
+    | "downloaded"
+    | "installing"
+    | "failed"
+    | "updated"
+    | "checking"
+    | "uptodate"
+    | "checkerror";
   current: string;
   latest?: string;
   url?: string;

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { BrowserWindow, Notification, app, shell } from "electron";
+import { BrowserWindow, app, shell } from "electron";
 import started from "electron-squirrel-startup";
 
 import { initAutoLaunch } from "./native/autoLaunch";
@@ -17,11 +17,7 @@ import { initDiscordRpc } from "./native/discordRpc";
 import { initTray, refreshTrayMenu } from "./native/tray";
 import { registerUpdateIpc, startUpdateChecks } from "./native/update";
 import { destroyVirtualMic, initVirtualMic } from "./native/virtualMic";
-import {
-  BUILD_URL,
-  createMainWindow,
-  focusMainWindow,
-} from "./native/window";
+import { BUILD_URL, createMainWindow, focusMainWindow } from "./native/window";
 
 // In Flatpak, we have to update the temp dir to a shared directory across host and sandbox;
 // otherwise, the icon will not show up in the tray when using app indicators.
@@ -120,6 +116,19 @@ if (acquiredLock) {
   // uncaught main-process exception (the dialog that greeted 1.6.6). Recreate
   // instead.
   app.on("second-instance", (_event, argv) => {
+    // Squirrel relaunches the installed exe with these flags after installing an
+    // update; the run we are inside is on its way out, so do not yank a hidden
+    // window to the front for it.
+    if (
+      argv.some(
+        (a) =>
+          a.startsWith("--squirrel-updated") ||
+          a.startsWith("--squirrel-obsolete"),
+      )
+    ) {
+      return;
+    }
+
     const link = findDeepLink(argv);
     if (link) {
       openDeepLink(link);

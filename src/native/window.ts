@@ -14,8 +14,8 @@ import {
 import windowIconAsset from "../../assets/desktop/icon.png?asset";
 
 import { config } from "./config";
-import { updateTrayMenu } from "./tray";
 import { beginQuit, isQuitting } from "./quitState";
+import { updateTrayMenu } from "./tray";
 import { startVirtualMic } from "./virtualMic";
 
 // global reference to main window
@@ -27,7 +27,6 @@ export const BUILD_URL = new URL(
     ? app.commandLine.getSwitchValue("force-server")
     : /*MAIN_WINDOW_VITE_DEV_SERVER_URL ??*/ "https://discord.boukouro.com/app",
 );
-
 
 // load the window icon
 const windowIcon = nativeImage.createFromDataURL(windowIconAsset);
@@ -289,12 +288,22 @@ export function createMainWindow() {
 //
 // The window can in theory be recreated, and this is done in practice on macOS,
 // so this is registered app-wide
-ipcMain.on("minimise", () => mainWindow?.isDestroyed() === false && mainWindow.minimize());
-ipcMain.on("maximise", () =>
-  mainWindow?.isDestroyed() === false &&
-  (mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize()),
+ipcMain.on(
+  "minimise",
+  () => mainWindow?.isDestroyed() === false && mainWindow.minimize(),
 );
-ipcMain.on("close", () => mainWindow?.isDestroyed() === false && mainWindow.close());
+ipcMain.on(
+  "maximise",
+  () =>
+    mainWindow?.isDestroyed() === false &&
+    (mainWindow.isMaximized()
+      ? mainWindow.unmaximize()
+      : mainWindow.maximize()),
+);
+ipcMain.on(
+  "close",
+  () => mainWindow?.isDestroyed() === false && mainWindow.close(),
+);
 
 /**
  * Whether the main window exists and can still be touched. A BrowserWindow that

@@ -9,6 +9,7 @@ import {
   openUpdateLog,
   openUpdatePage,
   restartForUpdate,
+  updateLastError,
   updateState,
 } from "./update";
 import { focusMainWindow, mainWindow, quitApp, windowAlive } from "./window";
@@ -99,6 +100,35 @@ export function updateTrayMenu() {
               click: openUpdatePage,
             },
           ];
+        if (phase === "checking")
+          return [
+            {
+              label: "Checking for updates…",
+              type: "normal" as const,
+              enabled: false,
+            },
+          ];
+        if (phase === "uptodate")
+          return [
+            { label: "Up to date", type: "normal" as const, enabled: false },
+          ];
+        if (phase === "checkerror")
+          return [
+            {
+              label: "Update check failed — open log",
+              type: "normal" as const,
+              click: openUpdateLog,
+            },
+          ];
+        // a background feed failure used to be console-only
+        if (updateLastError())
+          return [
+            {
+              label: "Update check failed — open log",
+              type: "normal" as const,
+              click: openUpdateLog,
+            },
+          ];
         return [
           {
             label: "Check for updates…",
@@ -108,7 +138,8 @@ export function updateTrayMenu() {
         ];
       })(),
       {
-        label: windowAlive() && mainWindow.isVisible() ? "Hide App" : "Show App",
+        label:
+          windowAlive() && mainWindow.isVisible() ? "Hide App" : "Show App",
         type: "normal",
         click() {
           if (windowAlive() && mainWindow.isVisible()) {
