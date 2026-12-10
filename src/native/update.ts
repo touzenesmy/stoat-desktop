@@ -66,6 +66,7 @@ let lastFeedError: string | undefined;
 let manualCheck = false;
 let installTimer: NodeJS.Timeout | undefined;
 let transientTimer: NodeJS.Timeout | undefined;
+let checkTimer: NodeJS.Timeout | undefined;
 
 let onChange: (() => void) | undefined;
 
@@ -562,20 +563,18 @@ export function checkNow(): void {
     manualCheck = true;
     lastFeedError = undefined;
     publish({ phase: "checking", current: app.getVersion() });
-    // the outcome arrives as 'update-not-available', 'update-downloaded' or 'error'
-    try {
-      autoUpdater.checkForUpdates();
-    } catch (e) {
+    // The outcome arrives as 'update-not-available', 'update-downloaded' or
+    // 'error'; Electron's Windows updater does not throw from here. If none of
+    // them ever arrives, do not leave the pill sitting on "checking".
+    autoUpdater.checkForUpdates();
+    if (checkTimer) clearTimeout(checkTimer);
+    checkTimer = setTimeout(() => {
+      checkTimer = undefined;
+      if (!manualCheck) return;
       manualCheck = false;
-      publishTransient(
-        {
-          phase: "checkerror",
-          current: app.getVersion(),
-          error: `checkForUpdates: ${String(e).slice(0, 160)}`,
-        },
-        10000,
-      );
-    }
+      publish({ phase: "idle", current: app.getVersion() });
+    }, 30000);
+    checkTimer.unref?.();
     return;
   }
   publish({ phase: "checking", current: app.getVersion() });
@@ -684,11 +683,8 @@ function startFeedUpdater(): void {
     // never run a check while a restart is pending: Squirrel allows one Update.exe
     // at a time and a refused --processStart would close the app without relaunching
     if (state.phase === "installing" || state.phase === "downloaded") return;
-    try {
-      autoUpdater.checkForUpdates();
-    } catch (_) {
-      /* best effort */
-    }
+    // failures arrive as 'error' events (handled above), not as exceptions
+    autoUpdater.checkForUpdates();
   };
   setTimeout(check, 10000);
   setInterval(check, 6 * 60 * 60 * 1000);
