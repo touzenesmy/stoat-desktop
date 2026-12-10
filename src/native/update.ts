@@ -256,6 +256,31 @@ export function updateState(): UpdateState {
   return state;
 }
 
+/**
+ * Is Squirrel downloading/applying a package right now?
+ *
+ * Electron runs `Update.exe --update` as a child of this process, and Windows
+ * kills such a child when the parent exits — quitting here leaves a truncated
+ * exe in the newest app-x.y.z folder, which the launcher then starts and fails
+ * to run (that is exactly how 1.6.48 ended up refusing to start).
+ */
+export function isInstallingUpdate(): boolean {
+  return state.phase === "downloading" || state.phase === "installing";
+}
+
+let onQuitReady: (() => void) | undefined;
+
+/** Called by main so a held quit can resume once the install has finished. */
+export function whenInstallSettles(cb: () => void): void {
+  onQuitReady = cb;
+}
+
+function installSettled(): void {
+  const cb = onQuitReady;
+  onQuitReady = undefined;
+  try { cb?.(); } catch (_) { /* best effort */ }
+}
+
 export function updateLastError(): string | undefined {
   return lastFeedError;
 }
@@ -518,6 +543,7 @@ function startFeedUpdater(): void {
   }
 
   autoUpdater.on("error", (e) => {
+    installSettled();
     const full = String((e && e.message) || e);
     const message = full.slice(0, 160);
     console.warn("update: feed error —", message);
@@ -570,6 +596,7 @@ function startFeedUpdater(): void {
   autoUpdater.on("update-downloaded", (_ev, _notes, version) => {
     const latest = String(version || "").trim() || undefined;
     manualCheck = false;
+    installSettled();
     lastFeedError = undefined;
     publish({
       phase: "downloaded",
@@ -637,9 +664,16 @@ function startFeedUpdater(): void {
   // is only downloaded when it is actually newer.
   setInterval(check, 15 * 60 * 1000);
   // and when the window comes back to the foreground, so a long-running app
-  // notices a release shortly after you look at it
+  // notices a release shortly after you look at it — throttled, because every
+  // check starts Update.exe and appends to a log Squirrel never trims
+  let lastFocusCheck = 0;
   try {
-    app.on("browser-window-focus", check);
+    app.on("browser-window-focus", () => {
+      const now = Date.now();
+      if (now - lastFocusCheck < 5 * 60 * 1000) return;
+      lastFocusCheck = now;
+      check();
+    });
   } catch (_) {
     /* best effort */
   }

@@ -16,9 +16,19 @@ import {
 import { initDiscordRpc } from "./native/discordRpc";
 import { registerIdleIpc } from "./native/idle";
 import { initTray, refreshTrayMenu } from "./native/tray";
-import { registerUpdateIpc, startUpdateChecks } from "./native/update";
+import {
+  isInstallingUpdate,
+  registerUpdateIpc,
+  startUpdateChecks,
+  whenInstallSettles,
+} from "./native/update";
 import { destroyVirtualMic, initVirtualMic } from "./native/virtualMic";
-import { BUILD_URL, createMainWindow, focusMainWindow } from "./native/window";
+import {
+  BUILD_URL,
+  createMainWindow,
+  focusMainWindow,
+  mainWindow,
+} from "./native/window";
 
 // In Flatpak, we have to update the temp dir to a shared directory across host and sandbox;
 // otherwise, the icon will not show up in the tray when using app indicators.
@@ -193,6 +203,32 @@ if (acquiredLock) {
 
       return { action: "deny" };
     });
+  });
+
+  // Hold a quit while Squirrel is applying a package: Windows kills the updater
+  // child when this process exits, and the half-written app-x.y.z folder then
+  // becomes the one every shortcut starts — the 1.6.48 "refuses to launch" bug.
+  // The window hides, the quit resumes as soon as the install settles, and a
+  // three-minute cap keeps a stuck updater from trapping the user.
+  let deferredQuit = false;
+  app.on("before-quit", (e) => {
+    if (!isInstallingUpdate()) return;
+    if (deferredQuit) return;                 // already waiting; let this one through
+    e.preventDefault();
+    deferredQuit = true;
+    console.info("update: holding quit until the install finishes");
+    try { mainWindow?.isDestroyed() === false && mainWindow.hide(); } catch (_) {}
+    whenInstallSettles(() => {
+      if (!deferredQuit) return;
+      deferredQuit = false;
+      app.quit();
+    });
+    setTimeout(() => {
+      if (!deferredQuit) return;
+      deferredQuit = false;
+      console.warn("update: install did not settle, quitting anyway");
+      app.quit();
+    }, 3 * 60 * 1000);
   });
 
   let readyToQuit = false;
