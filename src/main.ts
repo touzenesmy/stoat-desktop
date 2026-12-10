@@ -35,6 +35,13 @@ if (process.platform === "linux" && process.env.FLATPAK_ID) {
   }
 }
 
+// Chromium hides the local IP during calls by listening for mDNS name lookups,
+// which makes Windows Firewall ask for access *per program path* — and Squirrel
+// installs every update into a new app-x.y.z folder, so the prompt came back after
+// each one. Disabling that removes the listener entirely; the trade-off is that
+// the LAN address is visible to our own voice server during calls.
+app.commandLine.appendSwitch("disable-features", "WebRtcHideLocalIpsWithMdns");
+
 // Squirrel-specific logic
 // create/remove shortcuts on Windows when installing / uninstalling
 // we just need to close out of the app immediately

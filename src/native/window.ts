@@ -214,8 +214,15 @@ export function createMainWindow() {
           originalCallback(streams);
         }
       };
+      // No thumbnails: without this Electron captures a 150x150 screenshot of
+      // every screen and every open window (which the picker never shows) before
+      // it can answer, which is the ~3 s delay before the picker appears.
       desktopCapturer
-        .getSources({ types: ["screen", "window"], fetchWindowIcons: true })
+        .getSources({
+          types: ["screen", "window"],
+          fetchWindowIcons: true,
+          thumbnailSize: { width: 0, height: 0 },
+        })
         .then((sources) => {
           // Shortcut for linux wayland.
           if (sources.length == 1) {
@@ -235,7 +242,8 @@ export function createMainWindow() {
             "screenPickerCallback",
             (_, idx: number, audio: boolean) => {
               if (idx < 0 || idx > sources.length) {
-                callback({});
+                // Electron's documented cancel: null, not an empty object
+                originalCallback(null);
               } else {
                 if (audio) {
                   callback({
@@ -253,13 +261,14 @@ export function createMainWindow() {
           mainWindow.webContents.send(
             "screenPicker",
             sources.map((source, idx) => {
-              const image = source.appIcon;
+              // resize() returns a new image; the old code discarded it and sent
+              // full-size icons
+              let image = source.appIcon;
               if (image) {
-                if (image.getAspectRatio() > 1) {
-                  image.resize({ width: 256 });
-                } else {
-                  image.resize({ height: 256 });
-                }
+                image =
+                  image.getAspectRatio() > 1
+                    ? image.resize({ width: 256 })
+                    : image.resize({ height: 256 });
               }
               return {
                 idx: idx,
