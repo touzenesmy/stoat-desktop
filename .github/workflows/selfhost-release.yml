@@ -83,7 +83,7 @@ jobs:
       - name: Publish release
         # The tag push that started us is the release; assets are the installer
         # and the Squirrel feed files. No secrets: GITHUB_TOKEN is automatic.
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           draft: false
           generate_release_notes: true
@@ -107,16 +107,16 @@ jobs:
 
       - name: Publish the build log on failure
         if: failure()
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          # DRAFT + prerelease: a normal release becomes "Latest" and would make
-          # the non-Windows update check read the tag `ci-log-...` as a version.
+          # prerelease only: GitHub never makes a pre-release "Latest", and unlike
+          # a draft it stays readable by anyone (the body promises that).
           tag_name: ci-log-${{ github.run_id }}
           target_commitish: ${{ github.sha }}
           name: CI build log (failed run ${{ github.run_id }})
           body: "Public copy of the failed build log so it can be read without authentication."
           files: make.log
-          draft: true
+          draft: false
           prerelease: true
           generate_release_notes: false
 

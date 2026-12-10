@@ -120,16 +120,18 @@ export function updateTrayMenu() {
               click: openUpdateLog,
             },
           ];
-        // a background feed failure used to be console-only
-        if (updateLastError())
-          return [
-            {
-              label: "Update check failed — open log",
-              type: "normal" as const,
-              click: openUpdateLog,
-            },
-          ];
+        // a background feed failure used to be console-only; it must not hide
+        // the manual check for the rest of the session
         return [
+          ...(updateLastError()
+            ? [
+                {
+                  label: "Last update check failed — open log",
+                  type: "normal" as const,
+                  click: openUpdateLog,
+                },
+              ]
+            : []),
           {
             label: "Check for updates…",
             type: "normal" as const,

@@ -61,7 +61,6 @@ export interface UpdateState {
 let state: UpdateState = { phase: "idle", current: "" };
 let feedStarted = false;
 let restarting = false;
-let installRequested = false;
 let failedVersion: string | null = null;
 let lastFeedError: string | undefined;
 let manualCheck = false;
@@ -123,9 +122,9 @@ function clearMarker(): void {
 function installRoot(): string | null {
   try {
     const exeDir = path.dirname(app.getPath("exe"));
-    // Windows: %LOCALAPPDATA%\Stoat\app-1.6.14\stoat-desktop.exe (up twice);
-    // everywhere else the packaged layout is flat
-    return process.platform === "win32" ? path.dirname(exeDir) : exeDir;
+    // Squirrel runs from %LOCALAPPDATA%\Stoat\app-1.6.14\stoat-desktop.exe; the
+    // zip build is flat and must not be climbed out of (it would open Downloads)
+    return /^app-/i.test(path.basename(exeDir)) ? path.dirname(exeDir) : exeDir;
   } catch (_) {
     return null;
   }
@@ -143,7 +142,9 @@ function logFiles(): string[] {
   if (root) {
     try {
       for (const entry of fs.readdirSync(root)) {
-        if (/^Squirrel.*\.log$/i.test(entry))
+        // Shortcut/ProcessStart logs are routine and would show an ordinary
+        // line as the reason a restart failed
+        if (/^Squirrel-(CheckForUpdate|Update|Install)[^.]*\.log$/i.test(entry))
           files.push(path.join(root, entry));
       }
     } catch (_) {
@@ -172,10 +173,14 @@ function newestLog(): string | null {
 
 /** Strip both Squirrel timestamp formats from a log line. */
 function stripStamp(line: string): string {
-  return line
-    .replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d> /, "")
-    .replace(/^\[\d\d\/\d\d\/\d\d \d\d:\d\d:\d\d\]\s*(\w+):\s*/, "")
-    .trim();
+  return (
+    line
+      .replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d> /, "")
+      // Update.exe writes the stamp with the machine's regional separators
+      // (09/12/26, 09.12.26, …), so match the bracket, not the format
+      .replace(/^\[[^\]]+\]\s*(?:info|warn|error|verbose)?:?\s*/i, "")
+      .trim()
+  );
 }
 
 /** The one line worth showing: the last error Update.exe wrote. */
@@ -195,11 +200,8 @@ function lastSquirrelError(): string | undefined {
     const bad = section.filter((l) =>
       /error|exception|failed|could not|cannot|denied|refus/i.test(l),
     );
-    const line = (
-      bad[bad.length - 1] ||
-      section[section.length - 1] ||
-      ""
-    ).replace(/^\s+at\s+.*$/, "");
+    if (!bad.length) return undefined;
+    const line = bad[bad.length - 1].replace(/^\s+at\s+.*$/, "");
     return line ? line.slice(0, 200) : undefined;
   } catch (_) {
     return undefined;
@@ -271,6 +273,37 @@ export function isNewer(latest: string, current: string): boolean {
   return false;
 }
 
+/** Versions present on disk (Squirrel keeps `app-<version>` folders). */
+function installedVersions(): string[] {
+  const root = installRoot();
+  if (!root) return [];
+  try {
+    return fs
+      .readdirSync(root)
+      .filter((entry) => /^app-/i.test(entry))
+      .map((entry) => entry.slice(4).trim())
+      .filter(Boolean);
+  } catch (_) {
+    /* best effort */
+  }
+  return [];
+}
+
+/**
+ * A build newer than the running one is already installed. Squirrel compares the
+ * feed against the newest *installed* version, so in this state every check says
+ * "up to date" while the user is running an old process (a taskbar pin or a
+ * shortcut pointing at app-1.6.14\stoat-desktop.exe does this after one update).
+ * The only thing missing is a restart.
+ */
+function pendingInstalled(): string | null {
+  let newest: string | null = null;
+  for (const version of installedVersions()) {
+    if (!newest || isNewer(version, newest)) newest = version;
+  }
+  return newest && isNewer(newest, app.getVersion()) ? newest : null;
+}
+
 /**
  * Did the restart we started before quitting actually happen? A marker means
  * "we asked to come back on X"; still running older than X means the restart did
@@ -278,7 +311,18 @@ export function isNewer(latest: string, current: string): boolean {
  */
 function reconcileLastAttempt(): void {
   const marker = readMarker();
-  if (!marker) return;
+  if (!marker) {
+    const installed = pendingInstalled();
+    if (installed) {
+      publish({
+        phase: "downloaded",
+        current: app.getVersion(),
+        latest: installed,
+        url: `${UPDATE_FEED}/`,
+      });
+    }
+    return;
+  }
   const current = app.getVersion();
   if (!isNewer(marker.to, current)) {
     publish({ phase: "updated", current, latest: marker.to });
@@ -319,10 +363,11 @@ export async function checkForUpdates(): Promise<{
     if (res.ok) {
       const rel = (await res.json()) as { tag_name?: string; name?: string };
       latest = String(rel.tag_name || rel.name || "").trim();
+      if (/^ci-log/i.test(latest)) latest = "";
     }
     if (!latest) {
       const tagRes = await fetch(
-        `https://api.github.com/repos/${UPDATE_REPO}/tags?per_page=1`,
+        `https://api.github.com/repos/${UPDATE_REPO}/tags?per_page=20`,
         {
           headers: {
             "User-Agent": `stoat-desktop/${current}`,
@@ -331,8 +376,12 @@ export async function checkForUpdates(): Promise<{
         },
       );
       if (!tagRes.ok) return { available: false, current };
+      // the API returns tags in creation order, not version order
       const tags = (await tagRes.json()) as { name?: string }[];
-      latest = String(tags?.[0]?.name || "").trim();
+      const names = tags
+        .map((t) => String(t?.name || "").trim())
+        .filter((n) => /^v?\d+\.\d+\.\d+$/i.test(n));
+      for (const n of names) if (!latest || isNewer(n, latest)) latest = n;
     }
     if (!latest || !isNewer(latest, current)) {
       return { available: false, current, latest };
@@ -374,7 +423,6 @@ function revertToFailed(reason: string, target?: string): void {
     clearTimeout(installTimer);
     installTimer = undefined;
   }
-  installRequested = false;
   restarting = false;
   cancelQuit();
   const latest = String(target || state.latest || "").trim();
@@ -412,7 +460,6 @@ function armInstallTimeout(target?: string): void {
 function startInstall(latest?: string): void {
   if (restarting) return;
   restarting = true;
-  installRequested = false;
 
   const target = String(latest || state.latest || "").trim();
   if (target && !writeMarker(target)) {
@@ -473,7 +520,10 @@ function relaunchInstalled(target?: string): void {
 /** Click on the button: restart into the new build (no confirmation). */
 export function restartForUpdate(): void {
   if (state.phase === "downloaded") {
-    startInstall(state.latest);
+    // when the newer build is already installed (and not just downloaded by
+    // autoUpdater), a restart is all that is left
+    if (pendingInstalled()) relaunchInstalled(state.latest);
+    else startInstall(state.latest);
     return;
   }
   if (state.phase === "failed") {
@@ -490,6 +540,16 @@ export function restartForUpdate(): void {
 /** Tray "Check for updates…": say something whatever the outcome. */
 export function checkNow(): void {
   if (state.phase === "downloaded" || state.phase === "installing") return;
+  const installed = pendingInstalled();
+  if (installed) {
+    publish({
+      phase: "downloaded",
+      current: app.getVersion(),
+      latest: installed,
+      url: `${UPDATE_FEED}/`,
+    });
+    return;
+  }
   if (process.platform === "win32") {
     manualCheck = true;
     lastFeedError = undefined;
@@ -550,7 +610,7 @@ function startFeedUpdater(): void {
     const message = String(e).slice(0, 160);
     lastFeedError = message;
     console.warn("update: feed error —", message);
-    if (state.phase === "installing" || installRequested) {
+    if (state.phase === "installing") {
       revertToFailed(`feed: ${message}`);
       return;
     }
@@ -573,14 +633,6 @@ function startFeedUpdater(): void {
   autoUpdater.on("update-downloaded", (_ev, _notes, version) => {
     const latest = String(version || "").trim() || undefined;
     manualCheck = false;
-    if (installRequested) {
-      if (installTimer) {
-        clearTimeout(installTimer);
-        installTimer = undefined;
-      }
-      startInstall(latest);
-      return;
-    }
     if (failedVersion && latest === failedVersion && state.phase === "failed") {
       // keep the failure visible; a click restarts into it
       return;
@@ -595,7 +647,27 @@ function startFeedUpdater(): void {
   });
 
   autoUpdater.on("update-not-available", () => {
-    if (!manualCheck) return;
+    // the feed answered: whatever failed before is over
+    lastFeedError = undefined;
+    const installed = pendingInstalled();
+    if (installed) {
+      manualCheck = false;
+      publish({
+        phase: "downloaded",
+        current: app.getVersion(),
+        latest: installed,
+        url: `${UPDATE_FEED}/`,
+      });
+      return;
+    }
+    if (!manualCheck) {
+      try {
+        onChange?.();
+      } catch (_) {
+        /* best effort */
+      }
+      return;
+    }
     manualCheck = false;
     publishTransient({ phase: "uptodate", current: app.getVersion() }, 6000);
   });
