@@ -217,7 +217,7 @@ if (acquiredLock) {
     e.preventDefault();
     deferredQuit = true;
     console.info("update: holding quit until the install finishes");
-    try { mainWindow?.isDestroyed() === false && mainWindow.hide(); } catch (_) {}
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
     whenInstallSettles(() => {
       if (!deferredQuit) return;
       deferredQuit = false;
