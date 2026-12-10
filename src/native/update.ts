@@ -178,7 +178,7 @@ function stripStamp(line: string): string {
       .replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d> /, "")
       // Update.exe writes the stamp with the machine's regional separators
       // (09/12/26, 09.12.26, …), so match the bracket, not the format
-      .replace(/^\[[^\]]+\]\s*(?:info|warn|error|verbose)?:?\s*/i, "")
+      .replace(/^\[[^\]]+\]\s*(?:info|warn|error|debug|fatal|verbose)?:?\s*/i, "")
       .trim()
   );
 }
@@ -189,17 +189,23 @@ function lastSquirrelError(): string | undefined {
   if (!file) return undefined;
   try {
     const tail = fs.readFileSync(file, "utf8").slice(-12000);
-    const lines = tail.split(/\r?\n/).map(stripStamp).filter(Boolean);
-    // the log is shared between runs and actions: only the last one counts
-    const start = lines
-      .map((l) =>
-        /Starting Squirrel|Starting CheckForUpdate|Starting Update/i.test(l),
-      )
+    // `stripStamp` removes the level, so judge the RAW line: "Couldn't acquire
+    // update lock" has no keyword of its own
+    const raw = tail
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const startRaw = raw
+      .map((l) => /Starting Squirrel|Starting CheckForUpdate|Starting Update/i.test(l))
       .lastIndexOf(true);
-    const section = start >= 0 ? lines.slice(start) : lines;
-    const bad = section.filter((l) =>
-      /error|exception|failed|could not|cannot|denied|refus/i.test(l),
-    );
+    const sectionRaw = startRaw >= 0 ? raw.slice(startRaw) : raw;
+    const bad = sectionRaw
+      .filter(
+        (l) =>
+          /\b(?:error|fatal)\b/i.test(l) ||
+          /error|exception|failed|could not|cannot|denied|refus/i.test(l),
+      )
+      .map(stripStamp);
     if (!bad.length) return undefined;
     const line = bad[bad.length - 1].replace(/^\s+at\s+.*$/, "");
     return line ? line.slice(0, 200) : undefined;
@@ -244,7 +250,6 @@ function publishTransient(next: UpdateState, ms: number): void {
       publish({ phase: "idle", current: app.getVersion() });
     }
   }, ms);
-  transientTimer.unref?.();
 }
 
 export function updateState(): UpdateState {
@@ -273,10 +278,27 @@ export function isNewer(latest: string, current: string): boolean {
   return false;
 }
 
-/** Versions present on disk (Squirrel keeps `app-<version>` folders). */
+/**
+ * Versions Squirrel considers installed.
+ *
+ * `app-<version>` folders are created before extraction and only registered in
+ * `packages/RELEASES` when the install finished, so the folder list alone can
+ * offer a restart into a half-written build. Squirrel's own list wins; the folder
+ * scan is only the fallback for when that file is missing.
+ */
 function installedVersions(): string[] {
   const root = installRoot();
   if (!root) return [];
+  try {
+    const releases = fs.readFileSync(path.join(root, "packages", "RELEASES"), "utf8");
+    const fromReleases = releases
+      .split(/\r?\n/)
+      .map((line) => /-(\d+(?:\.\d+){1,3})-full\.nupkg/i.exec(line)?.[1] || "")
+      .filter(Boolean);
+    if (fromReleases.length) return fromReleases;
+  } catch (_) {
+    /* no packages/RELEASES: fall back to the folder scan */
+  }
   try {
     return fs
       .readdirSync(root)
@@ -447,7 +469,6 @@ function armInstallTimeout(target?: string): void {
       target,
     );
   }, 10000);
-  installTimer.unref?.();
 }
 
 /**
@@ -483,7 +504,7 @@ function startInstall(latest?: string): void {
     // Update.exe is already waiting on this process.
     setTimeout(() => {
       app.exit(0);
-    }, 5000).unref?.();
+    }, 5000);
   }, 1200);
 }
 
@@ -511,10 +532,22 @@ function relaunchInstalled(target?: string): void {
   armInstallTimeout(latest);
 
   beginQuit();
-  // relaunch through Update.exe, after this process is gone (no single-instance
-  // race: Electron spawns it when we exit)
+  // Electron starts a helper for this straight away; it waits for us to exit and
+  // then runs `Update.exe --processStart`, so the new build comes up by itself.
   app.relaunch({ execPath: updateExe, args: ["--processStart", exeName] });
-  setTimeout(() => app.exit(0), 600).unref?.();
+
+  // Quit the normal way (1.6.15 did exactly this and it worked): the quit flag is
+  // already set, so the close handler really closes the window, window-all-closed
+  // fires, and the before-quit/will-quit chain runs. Relying on an unref'd timer
+  // alone is what made 1.6.16 open the new build only when the user closed Stoat
+  // by hand — the app never exited on its own.
+  app.quit();
+
+  // last resort, and deliberately NOT unref'd: if some handler stalls the quit,
+  // die anyway so the waiting relaunch helper can start the new version. Two
+  // seconds is enough for the normal chain (window close -> window-all-closed ->
+  // will-quit) and keeps the user from staring at the overlay.
+  setTimeout(() => app.exit(0), 2000);
 }
 
 /** Click on the button: restart into the new build (no confirmation). */
