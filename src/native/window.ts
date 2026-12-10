@@ -241,7 +241,7 @@ export function createMainWindow() {
           ipcMain.once(
             "screenPickerCallback",
             (_, idx: number, audio: boolean) => {
-              if (idx < 0 || idx > sources.length) {
+              if (idx < 0 || idx >= sources.length) {
                 // Electron's documented cancel: null, not an empty object
                 originalCallback(null);
               } else {
