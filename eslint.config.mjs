@@ -34,7 +34,15 @@ export default defineConfig([
         {
           // vite asset imports; ESM-only packages the require-based node
           // resolver cannot resolve (only imported from eslint.config.mjs)
-          ignore: ["^.*\\?asset$", "^typescript-eslint$", "^eslint/config$"],
+          // node-pipewire is an optional, Wayland-only native dependency: it is
+          // absent on the Windows CI runner (and on macOS), so the path cannot
+          // resolve there even though the import is legitimate on Linux.
+          ignore: [
+            "^.*\\?asset$",
+            "^typescript-eslint$",
+            "^eslint/config$",
+            "^node-pipewire$",
+          ],
         },
       ],
       "@typescript-eslint/no-unused-vars": [
