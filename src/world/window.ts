@@ -67,6 +67,14 @@ contextBridge.exposeInMainWorld("native", {
     openLog: () => ipcRenderer.invoke("update:openLog"),
   },
 
+  // fork: system idle time for the AFK reporter (see native/idle.ts). Only a
+  // duration and a state word leave the shell — no input content.
+  systemIdle: () =>
+    ipcRenderer.invoke("system:idle") as Promise<{
+      state: "active" | "idle" | "locked" | "unknown";
+      seconds: number;
+    }>,
+
   minimise: () => ipcRenderer.send("minimise"),
   maximise: () => ipcRenderer.send("maximise"),
   close: () => ipcRenderer.send("close"),

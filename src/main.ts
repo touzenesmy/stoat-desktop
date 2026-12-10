@@ -14,6 +14,7 @@ import {
   registerProtocol,
 } from "./native/deepLink";
 import { initDiscordRpc } from "./native/discordRpc";
+import { registerIdleIpc } from "./native/idle";
 import { initTray, refreshTrayMenu } from "./native/tray";
 import { registerUpdateIpc, startUpdateChecks } from "./native/update";
 import { destroyVirtualMic, initVirtualMic } from "./native/virtualMic";
@@ -102,6 +103,8 @@ if (acquiredLock) {
 
     // our fork: announce a newer release and keep checking while the app runs
     registerUpdateIpc();
+    // the client asks this one number for AFK detection (see native/idle.ts)
+    registerIdleIpc();
     // the tray carries "Check for updates…" and, once one is found, a pending entry
     startUpdateChecks(() => refreshTrayMenu());
     refreshTrayMenu();
