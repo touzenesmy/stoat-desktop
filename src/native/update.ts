@@ -383,9 +383,19 @@ export async function checkForUpdates(): Promise<{
     );
     let latest = "";
     if (res.ok) {
-      const rel = (await res.json()) as { tag_name?: string; name?: string };
+      const rel = (await res.json()) as {
+        tag_name?: string;
+        name?: string;
+        assets?: { name?: string }[];
+      };
       latest = String(rel.tag_name || rel.name || "").trim();
       if (/^ci-log/i.test(latest)) latest = "";
+      // we only ship Windows builds: announcing a release that carries no
+      // installer would send non-Windows users to a page with nothing for them
+      const hasBuild = (rel.assets || []).some((a) =>
+        /\.(exe|nupkg|zip)$/i.test(String(a?.name || "")),
+      );
+      if (!hasBuild) latest = "";
     }
     if (!latest) {
       const tagRes = await fetch(
@@ -472,43 +482,6 @@ function armInstallTimeout(target?: string): void {
 }
 
 /**
- * Quit so the already-installed version can start, keeping the window up long
- * enough for the renderer to paint the "installing" overlay, and hard-exiting if
- * the quit sequence is held up (a lingering process is exactly what stalled
- * 1.6.9: `quitAndInstall` closes windows first, and with minimise-to-tray the
- * close handler only hid the window, so app.quit() never ran).
- */
-function startInstall(latest?: string): void {
-  if (restarting) return;
-  restarting = true;
-
-  const target = String(latest || state.latest || "").trim();
-  if (target && !writeMarker(target)) {
-    console.warn("update: restarting without an outcome marker");
-  }
-  publish({ phase: "installing", current: app.getVersion(), latest: target });
-  armInstallTimeout(target);
-
-  setTimeout(() => {
-    beginQuit();
-    // On Windows this does not throw: failures surface as 'error' events, which
-    // the handler below turns into the red pill.
-    try {
-      autoUpdater.quitAndInstall();
-    } catch (e) {
-      clearMarker();
-      revertToFailed(`quitAndInstall: ${String(e).slice(0, 160)}`, target);
-      return;
-    }
-    // Still alive a few seconds later means something held the quit: exit anyway.
-    // Update.exe is already waiting on this process.
-    setTimeout(() => {
-      app.exit(0);
-    }, 5000);
-  }, 1200);
-}
-
-/**
  * Restart into the version that is already installed. `Update.exe` resolves the
  * current install (the shim already points at it), so this works even when the
  * feed has nothing left to offer.
@@ -531,9 +504,8 @@ function relaunchInstalled(target?: string): void {
   publish({ phase: "installing", current: app.getVersion(), latest });
   armInstallTimeout(latest);
 
-  // let the "installing" overlay paint before the window goes away; quitting in
-  // the same tick as the publish means the user never sees it (1.2 s, as the
-  // startInstall path above)
+  // let the "installing" overlay paint before the window goes away: quitting in
+  // the same tick as the publish means the user never sees it
   setTimeout(() => {
     beginQuit();
     // Electron starts a helper for this straight away; it waits for us to exit
@@ -557,10 +529,9 @@ function relaunchInstalled(target?: string): void {
 /** Click on the button: restart into the new build (no confirmation). */
 export function restartForUpdate(): void {
   if (state.phase === "downloaded") {
-    // when the newer build is already installed (and not just downloaded by
-    // autoUpdater), a restart is all that is left
-    if (pendingInstalled()) relaunchInstalled(state.latest);
-    else startInstall(state.latest);
+    // `update-downloaded` fires only after Squirrel applied the package, so the
+    // build is already on disk and a restart is the whole job
+    relaunchInstalled(state.latest);
     return;
   }
   if (state.phase === "failed") {
