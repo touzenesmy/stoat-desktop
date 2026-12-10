@@ -632,7 +632,17 @@ function startFeedUpdater(): void {
     autoUpdater.checkForUpdates();
   };
   setTimeout(check, 10000);
-  setInterval(check, 6 * 60 * 60 * 1000);
+  // every 15 minutes, not every 6 hours: waiting six hours looked like "no
+  // updates until you restart". A check is a small RELEASES request; the package
+  // is only downloaded when it is actually newer.
+  setInterval(check, 15 * 60 * 1000);
+  // and when the window comes back to the foreground, so a long-running app
+  // notices a release shortly after you look at it
+  try {
+    app.on("browser-window-focus", check);
+  } catch (_) {
+    /* best effort */
+  }
 }
 
 /** Windows Squirrel install: the feed. Every other build: no updates. */
