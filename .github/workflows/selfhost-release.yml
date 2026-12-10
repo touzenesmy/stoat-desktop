@@ -81,7 +81,7 @@ jobs:
         run: |
           npx electron-forge make --platform=win32 --arch=x64 `
             --targets "squirrel,zip" 2>&1 |
-            Tee-Object -FilePath make.log
+            Tee-Object -FilePath make.log -Append
 
       - name: List artifacts
         shell: pwsh
@@ -103,8 +103,8 @@ jobs:
       - name: Make sure a log exists for the failure release
         if: failure()
         shell: pwsh
-        # the build can fail before the step that writes make.log (submodule,
-        # npm ci, tsc); the release would then carry no log at all
+        # the build can fail before anything writes make.log (checkout, submodule,
+        # npm ci); the release would then carry no log at all
         run: |
           if (-not (Test-Path make.log)) {
             "The build failed before the 'Build installer' step; see the run page: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" |

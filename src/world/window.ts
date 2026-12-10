@@ -45,7 +45,8 @@ contextBridge.exposeInMainWorld("native", {
 
   // fork: the in-app update button (patch-web/patch-update.js). The shell never
   // shows a dialog: it publishes its state here and the renderer draws a button.
-  //   idle | available | downloaded | installing | failed | updated
+  //   idle | downloaded | installing | failed | updated | checking |
+  //   downloading | uptodate | checkerror
   update: {
     state: () =>
       ipcRenderer.invoke("update:state") as Promise<DesktopUpdateState>,
