@@ -1,10 +1,8 @@
 // Update checking, installing and reporting for our fork.
 //
-// Two sources, neither of which carries a token or a key:
-//   - Windows: our own Squirrel feed (UPDATE_FEED) through Electron's
-//     `autoUpdater`.
-//   - everything else: the public GitHub releases API of our repository (the
-//     fork must stay public for this to work anonymously).
+// One source, carrying no token or key: our own Squirrel feed (UPDATE_FEED)
+// through Electron's `autoUpdater`. Only Windows builds are published, so no
+// check runs anywhere else — and nothing is fetched from GitHub.
 //
 // What `update-downloaded` actually means on Windows (this drives everything
 // below): Electron emits it only after `Update.exe --update` has finished, i.e.
@@ -16,7 +14,6 @@
 //
 // Phases, all pushed to the renderer (patch-web/patch-update.js):
 //   idle       nothing on screen
-//   available  newer build exists   -> amber pill, click opens the releases page
 //   downloaded installed on disk     -> green pill, click restarts into it
 //   installing overlay while quitting
 //   failed     the last restart did not happen -> red pill, click restarts again
@@ -39,7 +36,6 @@ export const UPDATE_FEED =
 
 export type UpdatePhase =
   | "idle"
-  | "available"
   | "downloaded"
   | "installing"
   | "failed"
@@ -53,15 +49,19 @@ export interface UpdateState {
   phase: UpdatePhase;
   current: string;
   latest?: string;
-  url?: string;
   /** one line from the Squirrel log / feed, for `failed` and `checkerror` */
   error?: string;
 }
 
 let state: UpdateState = { phase: "idle", current: "" };
 let feedStarted = false;
+// Set when this build can update itself (Squirrel install with Update.exe).
+let updatesSupported = false;
+
+export function canUpdate(): boolean {
+  return updatesSupported;
+}
 let restarting = false;
-let failedVersion: string | null = null;
 let lastFeedError: string | undefined;
 let manualCheck = false;
 let installTimer: NodeJS.Timeout | undefined;
@@ -343,7 +343,6 @@ function reconcileLastAttempt(): void {
         phase: "downloaded",
         current: app.getVersion(),
         latest: installed,
-        url: `${UPDATE_FEED}/`,
       });
     }
     return;
@@ -354,7 +353,6 @@ function reconcileLastAttempt(): void {
     clearMarker();
     return;
   }
-  failedVersion = marker.to;
   publish({
     phase: "failed",
     current,
@@ -363,10 +361,6 @@ function reconcileLastAttempt(): void {
       lastSquirrelError() || "the app did not restart into the new version",
   });
   clearMarker();
-}
-
-export function openUpdatePage(): void {
-  if (state.url) void shell.openExternal(state.url);
 }
 
 /**
@@ -381,11 +375,7 @@ export function openUpdateLog(): void {
     return;
   }
   const root = installRoot();
-  if (root) {
-    void shell.openPath(root);
-    return;
-  }
-  openUpdatePage();
+  if (root) void shell.openPath(root);
 }
 
 // --- installing -----------------------------------------------------------
@@ -399,12 +389,10 @@ function revertToFailed(reason: string, target?: string): void {
   restarting = false;
   cancelQuit();
   const latest = String(target || state.latest || "").trim();
-  if (latest) failedVersion = latest;
   publish({
     phase: "failed",
     current: app.getVersion(),
     latest,
-    url: `${UPDATE_FEED}/`,
     error: reason.slice(0, 200),
   });
 }
@@ -479,11 +467,7 @@ export function restartForUpdate(): void {
     relaunchInstalled(state.latest);
     return;
   }
-  if (state.phase === "checkerror") {
-    openUpdateLog();
-    return;
-  }
-  openUpdatePage();
+  if (state.phase === "checkerror") openUpdateLog();
 }
 
 /** Tray "Check for updates…": say something whatever the outcome. */
@@ -495,7 +479,6 @@ export function checkNow(): void {
       phase: "downloaded",
       current: app.getVersion(),
       latest: installed,
-      url: `${UPDATE_FEED}/`,
     });
     return;
   }
@@ -521,7 +504,6 @@ export function checkNow(): void {
 }
 
 export function registerUpdateIpc(): void {
-  ipcMain.handle("update:open", () => openUpdatePage());
   ipcMain.handle("update:openLog", () => openUpdateLog());
   ipcMain.handle("update:state", () => updateState());
   ipcMain.handle("update:restart", () => restartForUpdate());
@@ -542,8 +524,17 @@ function startFeedUpdater(): void {
 
   autoUpdater.on("error", (e) => {
     const message = String(e).slice(0, 160);
-    lastFeedError = message;
     console.warn("update: feed error —", message);
+    // A check that lands while Squirrel is downloading is refused with "already
+    // running". That is not a failure: the real download carries on.
+    if (/already running|already in progress/i.test(message)) {
+      if (state.phase === "checking") {
+        manualCheck = false;
+        publish({ phase: "idle", current: app.getVersion() });
+      }
+      return;
+    }
+    lastFeedError = message;
     if (state.phase === "installing") {
       revertToFailed(`feed: ${message}`);
       return;
@@ -582,16 +573,11 @@ function startFeedUpdater(): void {
   autoUpdater.on("update-downloaded", (_ev, _notes, version) => {
     const latest = String(version || "").trim() || undefined;
     manualCheck = false;
-    if (failedVersion && latest === failedVersion && state.phase === "failed") {
-      // keep the failure visible; a click restarts into it
-      return;
-    }
     lastFeedError = undefined;
     publish({
       phase: "downloaded",
       current: app.getVersion(),
       latest,
-      url: `${UPDATE_FEED}/`,
     });
   });
 
@@ -620,7 +606,6 @@ function startFeedUpdater(): void {
         phase: "downloaded",
         current: app.getVersion(),
         latest: installed,
-        url: `${UPDATE_FEED}/`,
       });
       return;
     }
@@ -639,7 +624,13 @@ function startFeedUpdater(): void {
   const check = () => {
     // never run a check while a restart is pending: Squirrel allows one Update.exe
     // at a time and a refused --processStart would close the app without relaunching
-    if (state.phase === "installing" || state.phase === "downloaded") return;
+    if (
+      state.phase === "installing" ||
+      state.phase === "downloaded" ||
+      state.phase === "downloading" // one Update.exe at a time
+    ) {
+      return;
+    }
     // failures arrive as 'error' events (handled above), not as exceptions
     autoUpdater.checkForUpdates();
   };
@@ -647,7 +638,7 @@ function startFeedUpdater(): void {
   setInterval(check, 6 * 60 * 60 * 1000);
 }
 
-/** Windows: Squirrel feed (downloads and installs). Elsewhere: GitHub tags. */
+/** Windows Squirrel install: the feed. Every other build: no updates. */
 export function startUpdateChecks(onChangeCallback?: () => void): void {
   onChange = onChangeCallback;
   try {
@@ -657,7 +648,20 @@ export function startUpdateChecks(onChangeCallback?: () => void): void {
   }
 
   if (process.platform === "win32") {
-    startFeedUpdater();
+    // The Squirrel package has Update.exe next to the app- folders; the portable
+    // zip does not, and every check there fails with "Can not find Squirrel",
+    // leaving a permanent error in the tray. Treat it like another platform.
+    const root = installRoot();
+    if (root && fs.existsSync(path.join(root, "Update.exe"))) {
+      updatesSupported = true;
+      startFeedUpdater();
+      return;
+    }
+    console.info(
+      "update: no Update.exe in",
+      root || "(unknown)",
+      "- portable build, updates are off",
+    );
     return;
   }
   // Windows is the only platform we ship: every release carries Windows files,

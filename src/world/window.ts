@@ -7,7 +7,6 @@ import { version } from "../../package.json";
 interface DesktopUpdateState {
   phase:
     | "idle"
-    | "available"
     | "downloaded"
     | "installing"
     | "failed"
@@ -57,7 +56,6 @@ contextBridge.exposeInMainWorld("native", {
       );
     },
     restart: () => ipcRenderer.invoke("update:restart"),
-    openPage: () => ipcRenderer.invoke("update:open"),
     openLog: () => ipcRenderer.invoke("update:openLog"),
   },
 

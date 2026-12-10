@@ -42,7 +42,7 @@ jobs:
       - name: Tag matches package.json
         shell: pwsh
         # a vX tag that ships a package with version Y releases a build nothing
-        # will ever update to, and non-Windows clients announce it forever
+        # will ever update to
         run: |
           $pkg = (Get-Content package.json | ConvertFrom-Json).version
           $tag = $env:GITHUB_REF_NAME -replace '^v', ''

@@ -5,9 +5,9 @@ import macOsTrayIconAsset from "../../assets/desktop/iconTemplate.png?asset";
 import { version } from "../../package.json";
 
 import {
+  canUpdate,
   checkNow,
   openUpdateLog,
-  openUpdatePage,
   restartForUpdate,
   updateLastError,
   updateState,
@@ -67,7 +67,7 @@ export function updateTrayMenu() {
       // our fork: the same action as the in-app button, plus the two outcomes
       // that used to be silent (an install that failed, one that worked). Only
       // Windows has updates to offer, so nothing is shown elsewhere.
-      ...(process.platform !== "win32"
+      ...(!canUpdate()
         ? []
         : (() => {
             const { phase, latest } = updateState();
@@ -93,14 +93,6 @@ export function updateTrayMenu() {
                   label: `Restart to update (${latest || "new version"})`,
                   type: "normal" as const,
                   click: restartForUpdate,
-                },
-              ];
-            if (phase === "available")
-              return [
-                {
-                  label: `Update available (${latest})`,
-                  type: "normal" as const,
-                  click: openUpdatePage,
                 },
               ];
             if (phase === "checking")

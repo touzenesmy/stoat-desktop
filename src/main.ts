@@ -47,8 +47,13 @@ if (!config.hardwareAcceleration) {
   app.disableHardwareAcceleration();
 }
 
-// ensure only one copy of the application can run
-const acquiredLock = app.requestSingleInstanceLock();
+// Ensure only one copy of the application can run.
+//
+// `started` is true for the runs Squirrel launches while it applies an update
+// (`--squirrel-updated`, `--squirrel-obsolete`): electron-squirrel-startup quits
+// them, but taking the lock first would signal the running app and (before 1.6.14
+// learned to ignore it) pull a hidden window to the front mid-update.
+const acquiredLock = !started && app.requestSingleInstanceLock();
 
 if (acquiredLock) {
   if (process.platform === "linux") {
@@ -119,9 +124,9 @@ if (acquiredLock) {
   // uncaught main-process exception (the dialog that greeted 1.6.6). Recreate
   // instead.
   app.on("second-instance", (_event, argv) => {
-    // Squirrel relaunches the installed exe with these flags after installing an
-    // update; the run we are inside is on its way out, so do not yank a hidden
-    // window to the front for it.
+    // Older builds sent this while Squirrel applied a background update; newer
+    // ones never take the lock for those runs (see acquiredLock). Kept for builds
+    // that still do, so a hidden window is not yanked forward mid-update.
     if (
       argv.some(
         (a) =>
