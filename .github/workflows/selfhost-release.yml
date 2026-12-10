@@ -64,7 +64,7 @@ jobs:
       - name: Type-check and lint
         # lint ran nowhere before, so a constant-condition error could ship green.
         # Output is teed to make.log so a failure here is readable from the
-        # ci-log release (the build step that normally writes it never runs).
+        # ci-log release; the "Build installer" step appends to the same file.
         run: |
           npx tsc --noEmit 2>&1 | Tee-Object -FilePath make.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

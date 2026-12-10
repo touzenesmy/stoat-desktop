@@ -17,7 +17,6 @@ interface DesktopUpdateState {
     | "checkerror";
   current: string;
   latest?: string;
-  url?: string;
   error?: string;
 }
 

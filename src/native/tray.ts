@@ -65,8 +65,9 @@ export function updateTrayMenu() {
       },
       { type: "separator" },
       // our fork: the same action as the in-app button, plus the two outcomes
-      // that used to be silent (an install that failed, one that worked). Only
-      // Windows has updates to offer, so nothing is shown elsewhere.
+      // that used to be silent (an install that failed, one that worked). Only an
+      // installed Windows build has updates to offer, so nothing is shown on a
+      // portable build or on another platform.
       ...(!canUpdate()
         ? []
         : (() => {

@@ -363,11 +363,7 @@ function reconcileLastAttempt(): void {
   clearMarker();
 }
 
-/**
- * The log, if there is one. Never a URL: the failed state's url is the feed
- * folder, which a browser cannot render, so that "fallback" only showed an
- * error page.
- */
+/** The Squirrel log, or the install folder when there is none. */
 export function openUpdateLog(): void {
   const file = newestLog();
   if (file) {
@@ -422,8 +418,7 @@ function relaunchInstalled(target?: string): void {
   const exeName = path.basename(process.execPath);
 
   if (!updateExe || !fs.existsSync(updateExe)) {
-    // a zip build: no Squirrel, nothing to relaunch through — re-check instead
-    autoUpdater.checkForUpdates();
+    // a zip build has no Squirrel and no updater configured: nothing to do
     return;
   }
 
@@ -523,11 +518,13 @@ function startFeedUpdater(): void {
   }
 
   autoUpdater.on("error", (e) => {
-    const message = String(e).slice(0, 160);
+    const full = String((e && e.message) || e);
+    const message = full.slice(0, 160);
     console.warn("update: feed error —", message);
     // A check that lands while Squirrel is downloading is refused with "already
-    // running". That is not a failure: the real download carries on.
-    if (/already running|already in progress/i.test(message)) {
+    // running". That is not a failure: the real download carries on. Test the
+    // whole message, not the 160-character copy.
+    if (/already running|already in progress/i.test(full)) {
       if (state.phase === "checking") {
         manualCheck = false;
         publish({ phase: "idle", current: app.getVersion() });
@@ -641,11 +638,6 @@ function startFeedUpdater(): void {
 /** Windows Squirrel install: the feed. Every other build: no updates. */
 export function startUpdateChecks(onChangeCallback?: () => void): void {
   onChange = onChangeCallback;
-  try {
-    reconcileLastAttempt();
-  } catch (_) {
-    /* best effort */
-  }
 
   if (process.platform === "win32") {
     // The Squirrel package has Update.exe next to the app- folders; the portable
@@ -654,6 +646,14 @@ export function startUpdateChecks(onChangeCallback?: () => void): void {
     const root = installRoot();
     if (root && fs.existsSync(path.join(root, "Update.exe"))) {
       updatesSupported = true;
+      // Only a build that can act on the marker reconciles it: a zip copy shares
+      // the profile folder, and reporting (then clearing) the installed app's
+      // pending update there turned a red pill into an unhandled updater error.
+      try {
+        reconcileLastAttempt();
+      } catch (_) {
+        /* best effort */
+      }
       startFeedUpdater();
       return;
     }
