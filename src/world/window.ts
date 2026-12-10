@@ -13,6 +13,7 @@ interface DesktopUpdateState {
     | "failed"
     | "updated"
     | "checking"
+    | "downloading"
     | "uptodate"
     | "checkerror";
   current: string;

@@ -108,6 +108,14 @@ export function updateTrayMenu() {
               enabled: false,
             },
           ];
+        if (phase === "downloading")
+          return [
+            {
+              label: `Downloading ${latest || "update"}…`,
+              type: "normal" as const,
+              enabled: false,
+            },
+          ];
         if (phase === "uptodate")
           return [
             { label: "Up to date", type: "normal" as const, enabled: false },

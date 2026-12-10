@@ -22,6 +22,7 @@
 //   failed     the last restart did not happen -> red pill, click restarts again
 //   updated    the last attempt worked          -> green pill, fades
 //   checking   a manual check is running        -> grey pill
+//   downloading Squirrel is pulling the package -> grey pill, not clickable
 //   uptodate   a manual check found nothing     -> grey pill, fades
 //   checkerror the feed could not be reached    -> red pill, fades, log in tooltip
 import fs from "node:fs";
@@ -46,6 +47,7 @@ export type UpdatePhase =
   | "failed"
   | "updated"
   | "checking"
+  | "downloading"
   | "uptodate"
   | "checkerror";
 
@@ -365,6 +367,7 @@ function reconcileLastAttempt(): void {
 
 // --- GitHub check (non-Windows, and the manual check everywhere) ----------
 
+/** GitHub check: informational only (nothing is published for non-Windows). */
 export async function checkForUpdates(): Promise<{
   available: boolean;
   current: string;
@@ -398,7 +401,7 @@ export async function checkForUpdates(): Promise<{
       );
       if (!hasBuild) latest = "";
     }
-    if (!latest) {
+    if (!latest && false) {
       const tagRes = await fetch(
         `https://api.github.com/repos/${UPDATE_REPO}/tags?per_page=20`,
         {
@@ -560,6 +563,7 @@ export function checkNow(): void {
     return;
   }
   if (process.platform === "win32") {
+    if (state.phase === "downloading") return;
     manualCheck = true;
     lastFeedError = undefined;
     publish({ phase: "checking", current: app.getVersion() });
@@ -574,7 +578,6 @@ export function checkNow(): void {
       manualCheck = false;
       publish({ phase: "idle", current: app.getVersion() });
     }, 30000);
-    checkTimer.unref?.();
     return;
   }
   publish({ phase: "checking", current: app.getVersion() });
@@ -653,6 +656,23 @@ function startFeedUpdater(): void {
     });
   });
 
+  // Squirrel downloads before it reports anything else; without this the 30 s
+  // "checking" timeout would quietly return the pill to idle mid-download, and a
+  // second manual click would collide with the running Update.exe.
+  autoUpdater.on("update-available", () => {
+    if (checkTimer) {
+      clearTimeout(checkTimer);
+      checkTimer = undefined;
+    }
+    manualCheck = false;
+    publish({
+      phase: "downloading",
+      current: app.getVersion(),
+      latest: state.latest,
+      url: `${UPDATE_FEED}/`,
+    });
+  });
+
   autoUpdater.on("update-not-available", () => {
     // the feed answered: whatever failed before is over
     lastFeedError = undefined;
@@ -703,17 +723,8 @@ export function startUpdateChecks(onChangeCallback?: () => void): void {
     startFeedUpdater();
     return;
   }
-  const run = () => {
-    void checkForUpdates().then((info) => {
-      if (!info.available) return;
-      publish({
-        phase: "available",
-        current: info.current,
-        latest: info.latest,
-        url: info.url,
-      });
-    });
-  };
-  setTimeout(run, 6000);
-  setInterval(run, 6 * 60 * 60 * 1000);
+  // Windows is the only platform we ship: every release carries Windows files,
+  // so announcing a release to a Linux/macOS build would send the user to a page
+  // with nothing they can install. No check is run here at all.
+  console.info("update: no updates are published for this platform");
 }
