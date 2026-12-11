@@ -151,7 +151,7 @@ export function updateTrayMenu() {
       ...(isInstallingUpdate()
         ? [
             {
-              label: "Finishing update — quitting is held…",
+              label: "Downloading update — Quit is disabled until it finishes",
               type: "normal" as const,
               enabled: false,
             },
