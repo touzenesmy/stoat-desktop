@@ -7,6 +7,7 @@ import { version } from "../../package.json";
 import {
   canUpdate,
   checkNow,
+  isInstallingUpdate,
   openUpdateLog,
   restartForUpdate,
   updateLastError,
@@ -147,6 +148,15 @@ export function updateTrayMenu() {
               },
             ];
           })()),
+      ...(isInstallingUpdate()
+        ? [
+            {
+              label: "Finishing update — quitting is held…",
+              type: "normal" as const,
+              enabled: false,
+            },
+          ]
+        : []),
       {
         label:
           windowAlive() && mainWindow.isVisible() ? "Hide App" : "Show App",
@@ -162,6 +172,7 @@ export function updateTrayMenu() {
       {
         label: "Quit App",
         type: "normal",
+        enabled: !isInstallingUpdate(),
         click: quitApp,
       },
     ]),

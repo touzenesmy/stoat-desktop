@@ -212,23 +212,35 @@ if (acquiredLock) {
   // three-minute cap keeps a stuck updater from trapping the user.
   let deferredQuit = false;
   app.on("before-quit", (e) => {
+    // Hold every quit while Squirrel writes the package — including a second one
+    // from the tray, which used to kill the installer exactly like the first.
     if (!isInstallingUpdate()) return;
-    if (deferredQuit) return;                 // already waiting; let this one through
     e.preventDefault();
+    if (deferredQuit) return; // already held; nothing more to do
     deferredQuit = true;
     console.info("update: holding quit until the install finishes");
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+    refreshTrayMenu();
     whenInstallSettles(() => {
       if (!deferredQuit) return;
       deferredQuit = false;
+      try {
+        refreshTrayMenu();
+      } catch (_) {
+        /* best effort */
+      }
       app.quit();
     });
-    setTimeout(() => {
-      if (!deferredQuit) return;
-      deferredQuit = false;
-      console.warn("update: install did not settle, quitting anyway");
-      app.quit();
-    }, 3 * 60 * 1000);
+    setTimeout(
+      () => {
+        if (!deferredQuit) return;
+        deferredQuit = false;
+        console.warn("update: install did not settle, exiting anyway");
+        // exit(), not quit(): a quit would be held again by the handler above
+        app.exit(0);
+      },
+      3 * 60 * 1000,
+    );
   });
 
   let readyToQuit = false;

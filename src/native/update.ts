@@ -265,7 +265,9 @@ export function updateState(): UpdateState {
  * to run (that is exactly how 1.6.48 ended up refusing to start).
  */
 export function isInstallingUpdate(): boolean {
-  return state.phase === "downloading" || state.phase === "installing";
+  // only the download/apply phase: "installing" is the restart into an
+  // already-installed build, where nothing is writing files
+  return state.phase === "downloading";
 }
 
 let onQuitReady: (() => void) | undefined;
@@ -278,7 +280,11 @@ export function whenInstallSettles(cb: () => void): void {
 function installSettled(): void {
   const cb = onQuitReady;
   onQuitReady = undefined;
-  try { cb?.(); } catch (_) { /* best effort */ }
+  try {
+    cb?.();
+  } catch (_) {
+    /* best effort */
+  }
 }
 
 export function updateLastError(): string | undefined {
@@ -543,7 +549,6 @@ function startFeedUpdater(): void {
   }
 
   autoUpdater.on("error", (e) => {
-    installSettled();
     const full = String((e && e.message) || e);
     const message = full.slice(0, 160);
     console.warn("update: feed error —", message);
@@ -575,6 +580,7 @@ function startFeedUpdater(): void {
         { phase: "checkerror", current: app.getVersion(), error: message },
         10000,
       );
+      installSettled(); // the phase has changed; release a held quit
       return;
     }
     if (manualCheck) {
@@ -596,13 +602,13 @@ function startFeedUpdater(): void {
   autoUpdater.on("update-downloaded", (_ev, _notes, version) => {
     const latest = String(version || "").trim() || undefined;
     manualCheck = false;
-    installSettled();
     lastFeedError = undefined;
     publish({
       phase: "downloaded",
       current: app.getVersion(),
       latest,
     });
+    installSettled();
   });
 
   // Squirrel downloads before it reports anything else; without this the 30 s
