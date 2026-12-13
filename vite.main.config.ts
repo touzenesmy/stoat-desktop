@@ -32,7 +32,9 @@ export default defineConfig({
   plugins: [copyBadges()],
   build: {
     rollupOptions: {
-      external: ["node-pipewire"],
+      // koffi is a prebuilt native FFI module (HWND -> pid for share audio); it
+      // must be required at runtime from node_modules, never bundled.
+      external: ["node-pipewire", "koffi"],
     },
   },
 });

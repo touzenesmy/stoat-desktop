@@ -79,6 +79,10 @@ contextBridge.exposeInMainWorld("native", {
         idx: number;
         name: string;
         isFullScreen: boolean;
+        // What the sound box means for this source: the whole computer
+        // ("system"), this one app ("app", Windows per-app loopback), or nothing
+        // ("none"). Absent on older shells.
+        audio?: "system" | "app" | "none";
         image?: string;
       }[],
     ) => void,

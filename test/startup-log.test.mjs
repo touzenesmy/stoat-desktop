@@ -1,0 +1,58 @@
+// The startup log line and its trimming (src/native/startupLog.ts).
+
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+
+const { outputFiles } = await build({
+  entryPoints: ["src/native/startupLogLine.ts"],
+  bundle: true,
+  format: "esm",
+  write: false,
+  platform: "node",
+  target: "node20",
+});
+const { startupLine, trimLines, safeServerUrl, MAX_LINES } = await import(
+  "data:text/javascript;base64," + Buffer.from(outputFiles[0].text).toString("base64")
+);
+
+let checks = 0;
+const is = (label, actual, expected) => {
+  assert.equal(actual, expected, label);
+  checks += 1;
+};
+
+const line = startupLine({
+  at: "2026-12-13T20:00:00.000Z",
+  version: "1.6.57",
+  platform: "win32",
+  arch: "x64",
+  osRelease: "10.0.19045",
+  buildUrl: "https://example.test/app",
+  koffi: "ok",
+  elevated: false,
+});
+
+is(
+  "one line, versions and state only",
+  line,
+  "2026-12-13T20:00:00.000Z v1.6.57 win32/x64 os=10.0.19045 server=https://example.test/app koffi=ok elevated=no",
+);
+is("no user data in the line", /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line), false);
+
+is("short files are kept whole", trimLines("a\nb\n"), "a\nb\n");
+is("empty stays empty", trimLines(""), "\n");
+const many = Array.from({ length: MAX_LINES + 5 }, (_, i) => `line${i}`).join("\n");
+const trimmed = trimLines(many).split("\n").filter(Boolean);
+is("keeps only the last MAX_LINES", trimmed.length, MAX_LINES);
+is("drops the oldest", trimmed[0], `line${5}`);
+
+// The logged server is the one the window loads, with no credentials or query.
+is(
+  "credentials and query are stripped",
+  safeServerUrl("https://user:pass@example.test:8443/app?tok=secret#x"),
+  "https://example.test:8443/app",
+);
+is("plain url", safeServerUrl("https://discord.boukouro.com/app"), "https://discord.boukouro.com/app");
+is("garbage", safeServerUrl("not a url"), "unknown");
+
+console.log(`startup-log: ${checks} checks OK`);

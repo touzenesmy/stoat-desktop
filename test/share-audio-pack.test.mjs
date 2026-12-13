@@ -1,0 +1,106 @@
+// The packaging hook for koffi, tested without a Windows machine:
+//
+//   npm run test:share-audio
+//
+// A fake node_modules tree stands in for the Windows runner; the hook has to copy
+// both halves (koffi and @koromix/koffi-<target>) and refuse to ship when either
+// is absent, because a missing module only shows up as silent window shares.
+
+import { build } from "esbuild";
+import assert from "node:assert/strict";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const { outputFiles } = await build({
+  entryPoints: ["scripts/share-audio-pack.ts"],
+  bundle: true,
+  format: "esm",
+  write: false,
+  platform: "node",
+  target: "node20",
+  external: ["node:fs", "node:path"],
+});
+const { copyShareAudio, shareAudioSources } = await import(
+  "data:text/javascript;base64," +
+    Buffer.from(outputFiles[0].text).toString("base64")
+);
+
+let checks = 0;
+const is = (label, actual, expected) => {
+  assert.deepEqual(actual, expected, label);
+  checks += 1;
+};
+
+// Fake runner root
+const root = mkdtempSync(path.join(tmpdir(), "stoat-pack-"));
+const write = (rel, body) => {
+  const file = path.join(root, rel);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, body);
+};
+write("node_modules/koffi/package.json", '{"version":"3.5.0"}');
+write("node_modules/koffi/src/koffi/index.cjs", "module.exports = 1;");
+write(
+  "node_modules/@koromix/koffi-win32-x64/package.json",
+  '{"version":"3.5.0"}',
+);
+write("node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node", "ELF");
+
+const buildPath = path.join(root, "out");
+mkdirSync(buildPath, { recursive: true });
+copyShareAudio(buildPath, "win32", "x64", root);
+is(
+  "koffi copied",
+  readFileSync(path.join(buildPath, "node_modules/koffi/package.json"), "utf8"),
+  '{"version":"3.5.0"}',
+);
+is(
+  "platform package copied",
+  readFileSync(
+    path.join(
+      buildPath,
+      "node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node",
+    ),
+    "utf8",
+  ),
+  "ELF",
+);
+is("both halves listed", shareAudioSources("win32", "x64"), [
+  path.join("node_modules", "koffi"),
+  path.join("node_modules", "@koromix", "koffi-win32-x64"),
+]);
+
+// A missing platform package must fail the build, not ship silent shares — and it
+// must fail before copying anything.
+const emptyBuild = path.join(root, "out-arm64");
+mkdirSync(emptyBuild, { recursive: true });
+assert.throws(
+  () => copyShareAudio(emptyBuild, "win32", "arm64", root),
+  /koffi-win32-arm64 is missing/,
+  "missing package must throw",
+);
+is("nothing copied on a failed check", readdirSync(emptyBuild), []);
+checks += 1;
+
+// A version mismatch is rejected the same way (koffi refuses the pair at runtime
+// and the share goes silent).
+write(
+  "node_modules/@koromix/koffi-win32-x64/package.json",
+  '{"version":"3.4.0"}',
+);
+assert.throws(
+  () => copyShareAudio(emptyBuild, "win32", "x64", root),
+  /differ/,
+  "version mismatch must throw",
+);
+is("nothing copied on a version mismatch", readdirSync(emptyBuild), []);
+checks += 1;
+
+console.log(`share-audio-pack: ${checks} checks OK`);

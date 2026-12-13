@@ -1,7 +1,7 @@
 {
   "name": "stoat-desktop",
   "productName": "stoat-desktop",
-  "version": "1.6.56",
+  "version": "1.6.57",
   "main": ".vite/build/main.js",
   "repository": "touzenesmy/stoat-desktop",
   "scripts": {
@@ -15,7 +15,10 @@
     "fmt:fix": "prettier --write 'src/**/*.{ts,tsx,json}'",
     "install:flatpak": "flatpak --user install out/make/flatpak/x86_64/chat.stoat.StoatDesktop_stable_x86_64.flatpak",
     "run:flatpak": "flatpak run --log-session-bus chat.stoat.StoatDesktop",
-    "run:nix": "/usr/bin/env electron-nix ."
+    "run:nix": "/usr/bin/env electron-nix .",
+    "test:share-audio": "node test/share-audio.test.mjs && node test/share-audio-pack.test.mjs",
+    "test:squirrel-log": "node test/squirrel-log.test.mjs && node test/startup-log.test.mjs",
+    "test": "npm run test:share-audio --silent && npm run test:squirrel-log --silent"
   },
   "keywords": [],
   "author": {
@@ -59,6 +62,7 @@
     "discord-rpc": "^4.0.1",
     "electron-squirrel-startup": "^1.0.1",
     "electron-store": "^10.1.0",
+    "koffi": "3.5.0",
     "update-electron-app": "^3.1.1",
     "utf-8-validate": "^6.0.5"
   },

@@ -21,6 +21,18 @@ export default defineConfig([
       },
     },
   },
+  {
+    // plain-Node test scripts (the share-audio decision logic), not renderer code
+    files: ["test/**/*.mjs"],
+    languageOptions: {
+      globals: {
+        Buffer: "readonly",
+        console: "readonly",
+        fetch: "readonly",
+        process: "readonly",
+      },
+    },
+  },
   eslint.configs.recommended,
   tseslint.configs.recommended,
   importPlugin.flatConfigs.recommended,

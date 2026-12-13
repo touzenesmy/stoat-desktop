@@ -10,6 +10,8 @@ import { FuseV1Options, FuseVersion } from "@electron/fuses";
 import fs from "node:fs";
 import path from "node:path";
 
+import { copyShareAudio } from "./scripts/share-audio-pack";
+
 // import { globSync } from "node:fs";
 
 const STRINGS = {
@@ -121,8 +123,15 @@ const config: ForgeConfig = {
   rebuildConfig: {},
   makers,
   hooks: {
-    // Copy the node-pipewire dist to the app on linux
-    packageAfterCopy: async (_config, buildPath, _version, platform) => {
+    // The vite plugin packages only .vite: node_modules never reaches the app,
+    // so every runtime native module has to be copied here.
+    packageAfterCopy: async (_config, buildPath, _version, platform, arch) => {
+      // Runtime native module for window share audio: both halves or none (see
+      // the module). Windows only; other platforms never load koffi.
+      if (platform === "win32") {
+        copyShareAudio(buildPath, platform, arch);
+      }
+      // Copy the node-pipewire dist to the app on linux
       if (platform === "linux") {
         // Copy only the files we need to run the code, which is dist, LICENSE, and package.json
         fs.cpSync(

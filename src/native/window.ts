@@ -1,3 +1,4 @@
+import { release as osRelease } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -15,8 +16,14 @@ import windowIconAsset from "../../assets/desktop/icon.png?asset";
 
 import { config } from "./config";
 import { beginQuit, isQuitting } from "./quitState";
+import {
+  type AudioDecision,
+  shareAudioFor,
+  windowsBuildNumber,
+} from "./shareAudio";
 import { updateTrayMenu } from "./tray";
 import { startVirtualMic } from "./virtualMic";
+import { pidOfWindow } from "./winpid";
 
 // global reference to main window
 export let mainWindow: BrowserWindow;
@@ -224,37 +231,49 @@ export function createMainWindow() {
           thumbnailSize: { width: 0, height: 0 },
         })
         .then((sources) => {
+          // One decision per source, made here and never by the page: the page
+          // only reports whether the user ticked the sound box. A screen gets
+          // Electron's system loopback, a window gets its own app's audio through
+          // Chromium's applicationLoopback:<pid> (Windows 10 2004+), anything
+          // else captures no audio at all.
+          const audio: AudioDecision[] = sources.map((source) =>
+            shareAudioFor(source.id, {
+              platform: process.platform,
+              build: windowsBuildNumber(osRelease()),
+              selfPid: process.pid,
+              pidOfWindow,
+            }),
+          );
+          // Electron's types only allow "loopback"/"loopbackWithMute", but the
+          // runtime hands any string to Chromium as the capture device id, which
+          // is how applicationLoopback works at all.
+          const streamsFor = (idx: number): Electron.Streams =>
+            audio[idx]?.device
+              ? {
+                  video: sources[idx],
+                  audio: audio[idx].device as Electron.Streams["audio"],
+                }
+              : { video: sources[idx] };
           // Shortcut for linux wayland.
           if (sources.length == 1) {
-            if (request.audioRequested) {
-              callback({
-                video: sources[0],
-                audio: "loopback",
-              });
-            } else {
-              callback({
-                video: sources[0],
-              });
-            }
+            callback(
+              request.audioRequested ? streamsFor(0) : { video: sources[0] },
+            );
             return;
           }
           ipcMain.once(
             "screenPickerCallback",
-            (_, idx: number, audio: boolean) => {
+            (_, idx: number, wantsAudio: boolean) => {
               if (idx < 0 || idx >= sources.length) {
                 // Electron's documented cancel: null, not an empty object
                 originalCallback(null);
               } else {
-                if (audio) {
-                  callback({
-                    video: sources[idx],
-                    audio: "loopback",
-                  });
-                } else {
-                  callback({
-                    video: sources[idx],
-                  });
-                }
+                // The page's flag can only withhold sound, never choose a source:
+                // a window share cannot be turned into system audio, and the
+                // device id below is the one computed above, not a page value.
+                callback(
+                  wantsAudio ? streamsFor(idx) : { video: sources[idx] },
+                );
               }
             },
           );
@@ -274,6 +293,10 @@ export function createMainWindow() {
                 idx: idx,
                 name: source.name,
                 isFullScreen: source.id.startsWith("screen"),
+                // What the sound box means for this source. The page labels it
+                // and decides whether to submit the box value (see
+                // patch-screenshare.js); "none" makes it submit false.
+                audio: audio[idx].kind,
                 image: image?.toDataURL(),
               };
             }),

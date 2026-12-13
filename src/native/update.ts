@@ -28,6 +28,7 @@ import path from "node:path";
 import { BrowserWindow, app, autoUpdater, ipcMain, shell } from "electron";
 
 import { beginQuit, cancelQuit } from "./quitState";
+import { squirrelLogIsOurs } from "./squirrelLog";
 
 // Self-hosted Squirrel feed: the directory that holds RELEASES and the newest
 // .nupkg (published from the same build that produced this app).
@@ -154,7 +155,19 @@ function logFiles(): string[] {
   }
   const local = process.env.LOCALAPPDATA || "";
   if (local) {
-    files.push(path.join(local, "SquirrelTemp", "Squirrel.log"));
+    // The bootstrapper (setup.exe) writes SquirrelSetup.log; older Squirrel apps
+    // — Microsoft Teams among them — write Squirrel.log in the same folder. Both
+    // are shared by name, so each is only used when its own header names us.
+    for (const name of ["SquirrelSetup.log", "Squirrel.log"]) {
+      const shared = path.join(local, "SquirrelTemp", name);
+      try {
+        if (squirrelLogIsOurs(fs.readFileSync(shared, "utf8").slice(0, 60000))) {
+          files.push(shared);
+        }
+      } catch (_) {
+        /* absent or unreadable: nothing to add */
+      }
+    }
   }
   return files;
 }

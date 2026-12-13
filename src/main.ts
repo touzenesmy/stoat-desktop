@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { BrowserWindow, app, shell } from "electron";
+import { BrowserWindow, app, dialog, shell } from "electron";
 import started from "electron-squirrel-startup";
 
 import { initAutoLaunch } from "./native/autoLaunch";
@@ -14,7 +14,9 @@ import {
   registerProtocol,
 } from "./native/deepLink";
 import { initDiscordRpc } from "./native/discordRpc";
+import { isElevated } from "./native/elevation";
 import { registerIdleIpc } from "./native/idle";
+import { writeStartupLog } from "./native/startupLog";
 import { initTray, refreshTrayMenu } from "./native/tray";
 import {
   isInstallingUpdate,
@@ -94,9 +96,36 @@ if (acquiredLock) {
 
   // create and configure the app when electron is ready
   app.on("ready", () => {
+    // one line per launch in userData/startup.log: version, platform, and whether
+    // the native share-audio lookup loaded (the packaged app has no console)
+    writeStartupLog();
+
     // create window and application contexts
     initDeepLinks();
     createMainWindow();
+
+    // An elevated Stoat cannot be replaced by Squirrel (the next install or
+    // update dies with -1) and is invisible to Quit from another session. Say so
+    // once, and let the user leave without fighting it.
+    if (isElevated()) {
+      void dialog
+        .showMessageBox({
+          type: "warning",
+          title: "Stoat is running as administrator",
+          message: "Stoat was started as administrator.",
+          detail:
+            "Windows will not let an installer or update replace a running elevated app, " +
+            "so the next update can fail without a message. Close Stoat and start it normally " +
+            "(double-click its shortcut), not with \"Run as administrator\".",
+          buttons: ["Quit now", "Continue anyway"],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true,
+        })
+        .then(({ response }) => {
+          if (response === 0) app.quit();
+        });
+    }
 
     // save first launch state
     if (config.firstLaunch) {
