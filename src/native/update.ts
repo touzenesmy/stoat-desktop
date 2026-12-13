@@ -28,7 +28,7 @@ import path from "node:path";
 import { BrowserWindow, app, autoUpdater, ipcMain, shell } from "electron";
 
 import { beginQuit, cancelQuit } from "./quitState";
-import { squirrelLogIsOurs } from "./squirrelLog";
+import { ourLogText, squirrelLogIsOurs } from "./squirrelLog";
 
 // Self-hosted Squirrel feed: the directory that holds RELEASES and the newest
 // .nupkg (published from the same build that produced this app).
@@ -205,7 +205,9 @@ function lastSquirrelError(): string | undefined {
   const file = newestLog();
   if (!file) return undefined;
   try {
-    const tail = fs.readFileSync(file, "utf8").slice(-12000);
+    // Only our runs: a shared file may end with another app's section, and the
+    // last error line would then be theirs.
+    const tail = ourLogText(fs.readFileSync(file, "utf8")).slice(-12000);
     // `stripStamp` removes the level, so judge the RAW line: "Couldn't acquire
     // update lock" has no keyword of its own
     const raw = tail

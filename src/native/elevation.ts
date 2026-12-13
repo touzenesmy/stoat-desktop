@@ -22,7 +22,7 @@ export function isElevated(): boolean {
 function probe(): boolean {
   if (process.platform !== "win32") return false;
   try {
-    execFileSync("net", ["session"], { stdio: "ignore", timeout: 5000 });
+    execFileSync("net", ["session"], { stdio: "ignore", timeout: 5000, windowsHide: true });
     return true;
   } catch {
     // "net session" also fails when the Server (LanmanServer) service is stopped,

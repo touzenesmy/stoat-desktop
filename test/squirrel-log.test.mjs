@@ -17,7 +17,7 @@ const { outputFiles } = await build({
   platform: "node",
   target: "node20",
 });
-const { OUR_EXE, squirrelLogIsOurs } = await import(
+const { OUR_EXE, logSections, ourLogText, squirrelLogIsOurs } = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].text).toString("base64")
 );
@@ -73,6 +73,44 @@ is(
     "Program: Starting Squirrel Updater: --exeName=STOAT-DESKTOP.EXE",
   ),
   true,
+);
+
+// Quoted exeName (Squirrel writes either form) must not fall through to the loose
+// "mentions Stoat" path — nor may a foreign quoted name plus a Stoat mention.
+is(
+  "quoted own name",
+  squirrelLogIsOurs(
+    'Program: Starting Squirrel Updater: --install . --exeName="stoat-desktop.exe"',
+  ),
+  true,
+);
+is(
+  "quoted foreign name with a Stoat mention",
+  squirrelLogIsOurs(
+    'Program: Starting Squirrel Updater: --install . --exeName="MSTeams.exe"\n' +
+      "writing to C:\\Users\\me\\AppData\\Local\\Stoat\\app-1.6.0",
+  ),
+  false,
+);
+
+// A shared file that ends with another app's run: quoting must skip that section.
+const teamsError = `${teams}\n2025-04-11 15:25:09> ERROR: Teams stage failed`;
+const mixed = `${ours}\n${teamsError}`;
+is("mixed file is ours", squirrelLogIsOurs(mixed), true);
+is(
+  "our text keeps our run only",
+  /stoat-desktop\.exe/.test(ourLogText(mixed)),
+  true,
+);
+is(
+  "our text drops the foreign run",
+  /MSTeams|Teams stage failed/.test(ourLogText(mixed)),
+  false,
+);
+is(
+  "sections are split per run",
+  logSections(`${ours}\n${teamsError}`).length,
+  2,
 );
 
 console.log(`squirrel-log: ${checks} checks OK`);

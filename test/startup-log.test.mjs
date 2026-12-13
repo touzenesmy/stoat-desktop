@@ -1,7 +1,7 @@
 // The startup log line and its trimming (src/native/startupLog.ts).
 
-import assert from "node:assert/strict";
 import { build } from "esbuild";
+import assert from "node:assert/strict";
 
 const { outputFiles } = await build({
   entryPoints: ["src/native/startupLogLine.ts"],
@@ -12,7 +12,8 @@ const { outputFiles } = await build({
   target: "node20",
 });
 const { startupLine, trimLines, safeServerUrl, MAX_LINES } = await import(
-  "data:text/javascript;base64," + Buffer.from(outputFiles[0].text).toString("base64")
+  "data:text/javascript;base64," +
+    Buffer.from(outputFiles[0].text).toString("base64")
 );
 
 let checks = 0;
@@ -37,22 +38,37 @@ is(
   line,
   "2026-12-13T20:00:00.000Z v1.6.57 win32/x64 os=10.0.19045 server=https://example.test/app koffi=ok elevated=no",
 );
-is("no user data in the line", /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line), false);
+is(
+  "no user data in the line",
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line),
+  false,
+);
 
 is("short files are kept whole", trimLines("a\nb\n"), "a\nb\n");
 is("empty stays empty", trimLines(""), "\n");
-const many = Array.from({ length: MAX_LINES + 5 }, (_, i) => `line${i}`).join("\n");
+const many = Array.from({ length: MAX_LINES + 5 }, (_, i) => `line${i}`).join(
+  "\n",
+);
 const trimmed = trimLines(many).split("\n").filter(Boolean);
 is("keeps only the last MAX_LINES", trimmed.length, MAX_LINES);
 is("drops the oldest", trimmed[0], `line${5}`);
 
 // The logged server is the one the window loads, with no credentials or query.
 is(
-  "credentials and query are stripped",
+  "credentials, path and query are stripped",
   safeServerUrl("https://user:pass@example.test:8443/app?tok=secret#x"),
-  "https://example.test:8443/app",
+  "https://example.test:8443",
 );
-is("plain url", safeServerUrl("https://discord.boukouro.com/app"), "https://discord.boukouro.com/app");
+is(
+  "the origin only, so an invite path cannot leak",
+  safeServerUrl("https://discord.boukouro.com/app"),
+  "https://discord.boukouro.com",
+);
+is(
+  "an invite path cannot leak",
+  safeServerUrl("https://x.example/invite/SECRET"),
+  "https://x.example",
+);
 is("garbage", safeServerUrl("not a url"), "unknown");
 
 console.log(`startup-log: ${checks} checks OK`);

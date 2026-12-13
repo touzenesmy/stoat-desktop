@@ -30,11 +30,13 @@ export function trimLines(text: string, max = MAX_LINES): string {
   return lines.length <= max ? lines.join("\n") + "\n" : lines.slice(-max).join("\n") + "\n";
 }
 
-/** Origin + path only: a `--force-server` value may carry credentials or a query. */
+/**
+ * Origin only: `--force-server` is user-supplied and its path can carry an invite,
+ * a channel id or a token, which must not reach a file support asks users to share.
+ */
 export function safeServerUrl(raw: string): string {
   try {
-    const url = new URL(raw);
-    return `${url.origin}${url.pathname}`;
+    return new URL(raw).origin;
   } catch {
     return "unknown";
   }

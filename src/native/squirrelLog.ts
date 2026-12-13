@@ -1,35 +1,49 @@
-// Is a Squirrel log ours?
+// Is a Squirrel log ours, and which parts of it are?
 //
-// Squirrel writes `%LOCALAPPDATA%\SquirrelTemp\Squirrel.log` for every
-// Squirrel-based installer on the machine — Microsoft Teams' bootstrapper
-// (MSTeamsSetup.exe) writes there too. Showing that file to a Stoat user, or
-// quoting its last error as the reason a Stoat update failed, is how a Teams
-// install log ended up in a Stoat support report.
+// Squirrel writes `%LOCALAPPDATA%\SquirrelTemp\SquirrelSetup.log` (its installer)
+// and older Squirrel apps write `Squirrel.log` in the same folder — Microsoft
+// Teams' bootstrapper and Discord's installer both do. Showing that file to a
+// Stoat user, or quoting its last error as the reason a Stoat update failed, is
+// how a Teams install log ended up in a Stoat support report.
 //
-// Squirrel's first line names the app it is installing:
+// Squirrel's first line of each run names the app:
 //   Program: Starting Squirrel Updater: --install . --exeName=<app>.exe ...
-// so a log is ours only when that name is ours. Kept free of Electron imports so
-// test/squirrel-log.test.mjs can run it directly.
+// A log is ours per SECTION, not per file: a shared file can hold a Teams run and
+// then ours, or the reverse. Everything that quotes the file goes through
+// ourLogText(), so the last section considered is always one of ours.
+//
+// Kept free of Electron imports so test/squirrel-log.test.mjs can run it.
 
 /** The executable name Squirrel records for this app (forge.config.ts, execName). */
 export const OUR_EXE = "stoat-desktop.exe";
 
-/** True when the text is a Squirrel log belonging to this app. */
-export function squirrelLogIsOurs(text: string): boolean {
-  if (!text) return false;
+const START = /Starting Squirrel Updater/i;
 
-  // Judge each "Starting Squirrel Updater" section: a shared file can hold several
-  // runs, and any of them naming another app makes the file unsafe to quote.
-  const sections = text.split(/(?=Starting Squirrel Updater)/i).filter(Boolean);
-  for (const section of sections) {
-    const named = section.match(/--exeName=([^\s"]+)/i);
-    if (named) {
-      if (named[1].toLowerCase() === OUR_EXE) return true;
-      continue;
-    }
-    // Older Squirrel logs omit --exeName entirely; fall back to the app name in the
-    // install paths they print (%LOCALAPPDATA%\Stoat\app-1.6.x\…).
-    if (/\bStoat\b|stoat-desktop/i.test(section)) return true;
-  }
-  return false;
+/** Split a log into per-run sections, keeping each section's own text. */
+export function logSections(text: string): string[] {
+  if (!text) return [];
+  const parts = text.split(/(?=Starting Squirrel Updater)/i).filter((p) => p.trim() !== "");
+  // Text before the first marker (a truncated head) is not a section of its own.
+  return parts.filter((p) => START.test(p));
+}
+
+function isOurSection(section: string): boolean {
+  // Quoted and unquoted forms both occur: --exeName=x.exe and --exeName="x.exe".
+  const named = section.match(/--exeName="?([^\s"]+)"?/i);
+  if (named) return named[1].toLowerCase() === OUR_EXE;
+  // Older Squirrel logs omit --exeName; fall back to the install path they print
+  // (%LOCALAPPDATA%\Stoat\app-1.6.x\...), never to a bare mention of the name.
+  return /[\\/]Stoat\b/i.test(section);
+}
+
+/** True when at least one run in this file is ours. */
+export function squirrelLogIsOurs(text: string): boolean {
+  return logSections(text).some(isOurSection);
+}
+
+/** Only our runs, concatenated — what the shell may quote or show. */
+export function ourLogText(text: string): string {
+  return logSections(text)
+    .filter(isOurSection)
+    .join("");
 }

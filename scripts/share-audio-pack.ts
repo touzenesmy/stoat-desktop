@@ -52,6 +52,10 @@ export function copyShareAudio(
   for (const source of sources) {
     fs.cpSync(path.join(root, source), path.join(buildPath, source), {
       recursive: true,
+      // With pnpm, node_modules entries are links into the store; copying the link
+      // would ship a package that cannot load. npm's flat tree hides this, and the
+      // existence/version checks above read through the link and pass either way.
+      dereference: true,
     });
   }
 }

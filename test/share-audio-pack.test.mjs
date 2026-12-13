@@ -9,10 +9,12 @@
 import { build } from "esbuild";
 import assert from "node:assert/strict";
 import {
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -102,5 +104,40 @@ assert.throws(
 );
 is("nothing copied on a version mismatch", readdirSync(emptyBuild), []);
 checks += 1;
+
+// pnpm keeps node_modules entries as links into its store; the copy must follow
+// them (dereference), or the packaged app gets a link that cannot resolve.
+const linkRoot = mkdtempSync(path.join(tmpdir(), "stoat-pack-link-"));
+const store = path.join(linkRoot, "store", "koffi");
+mkdirSync(store, { recursive: true });
+writeFileSync(path.join(store, "package.json"), '{"version":"3.5.0"}');
+writeFileSync(path.join(store, "index.cjs"), "module.exports = 1;");
+const platStore = path.join(linkRoot, "store", "koromix");
+mkdirSync(path.join(platStore, "win32_x64"), { recursive: true });
+writeFileSync(path.join(platStore, "package.json"), '{"version":"3.5.0"}');
+writeFileSync(path.join(platStore, "win32_x64", "koffi.node"), "ELF");
+mkdirSync(path.join(linkRoot, "node_modules", "@koromix"), { recursive: true });
+symlinkSync(store, path.join(linkRoot, "node_modules", "koffi"), "dir");
+symlinkSync(
+  platStore,
+  path.join(linkRoot, "node_modules", "@koromix", "koffi-win32-x64"),
+  "dir",
+);
+const linkBuild = path.join(linkRoot, "out");
+mkdirSync(linkBuild, { recursive: true });
+copyShareAudio(linkBuild, "win32", "x64", linkRoot);
+is(
+  "symlinked package copied as real files",
+  lstatSync(path.join(linkBuild, "node_modules", "koffi")).isSymbolicLink(),
+  false,
+);
+is(
+  "contents came through the link",
+  readFileSync(
+    path.join(linkBuild, "node_modules", "koffi", "package.json"),
+    "utf8",
+  ),
+  '{"version":"3.5.0"}',
+);
 
 console.log(`share-audio-pack: ${checks} checks OK`);

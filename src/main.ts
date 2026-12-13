@@ -96,13 +96,14 @@ if (acquiredLock) {
 
   // create and configure the app when electron is ready
   app.on("ready", () => {
-    // one line per launch in userData/startup.log: version, platform, and whether
-    // the native share-audio lookup loaded (the packaged app has no console)
-    writeStartupLog();
-
     // create window and application contexts
     initDeepLinks();
     createMainWindow();
+
+    // one line per launch in userData/startup.log: version, platform, the native
+    // share-audio state, and whether we were started elevated. After the window,
+    // because the elevation probe spawns a process.
+    writeStartupLog();
 
     // An elevated Stoat cannot be replaced by Squirrel (the next install or
     // update dies with -1) and is invisible to Quit from another session. Say so
