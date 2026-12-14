@@ -88,7 +88,11 @@ const dir = mkdtempSync(path.join(tmpdir(), "stoat-startup-"));
 const log = path.join(dir, "startup.log");
 appendLogLine(log, "line one", 1 << 20);
 appendLogLine(log, "line two", 1 << 20);
-is("appended lines are on disk", readFileSync(log, "utf8"), "line one\nline two\n");
+is(
+  "appended lines are on disk",
+  readFileSync(log, "utf8"),
+  "line one\nline two\n",
+);
 // Past the size threshold the file is trimmed to MAX_LINES, so it cannot grow for ever.
 for (let i = 0; i < 600; i += 1) appendLogLine(log, `filler ${i}`, 1024);
 is(

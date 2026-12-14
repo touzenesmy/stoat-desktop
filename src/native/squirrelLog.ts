@@ -27,37 +27,63 @@ export const OUR_EXE = "stoat-desktop.exe";
 /** A run begins with this message, in every Squirrel version. */
 const RUN_START = /^Starting Squirrel Updater\b/i;
 
-const LEVELS = /^(info|warn|warning|error|fatal|debug|verbose):\s*/i;
+/**
+ * The level is any word before the colon: Squirrel writes logLevel.ToString().ToLower(),
+ * which is culture-sensitive — Turkish/Azerbaijani turn "Info" into "ınfo".
+ */
+const LEVEL = /^(\S+?):\s*/;
+
+function normaliseLevel(word: string): string {
+  return word.toLowerCase().replace(/\u0131/g, "i");
+}
 
 export interface LogLine {
   /** The message with the envelope removed. */
   message: string;
-  /** The level word, lower-cased, when the line carries one. */
+  /** The level word, normalised, when the line carries one. */
   level?: string;
+  /** True when this line starts a log entry (it carries a stamp, pid or level). */
+  entry: boolean;
 }
 
 /** Remove the envelope: BOM, bracket or pid/timestamp stamp, level, "Program: ". */
 export function parseLogLine(raw: string): LogLine {
   let text = raw.replace(/^\uFEFF/, "").trimStart();
   let level: string | undefined;
+  let entry = false;
 
-  const bracket = text.match(/^\[([^\]]+)\]\s*([a-z]+):\s*(.*)$/i);
+  const bracket = text.match(/^\[([^\]]+)\]\s*(\S+?):\s*(.*)$/);
   if (bracket) {
-    level = bracket[2].toLowerCase();
+    entry = true;
+    level = normaliseLevel(bracket[2]);
     text = bracket[3];
   } else {
     // Older shape: "38480> 2026-08-03 22:52:52> Program: message"
-    text = text.replace(/^\d+>\s*/, "");
-    text = text.replace(/^\d{4}-\d{2}-\d{2}[ T][\d:.,]+\s*>?\s*/, "");
-    text = text.replace(/^\d{1,4}[/.]\d{1,2}[/.]\d{1,4}[ T][\d:.,]+\s*>?\s*/, "");
-    const lvl = text.match(LEVELS);
-    if (lvl) {
-      level = lvl[1].toLowerCase();
-      text = text.slice(lvl[0].length);
+    const pid = text.match(/^\d+>\s*/);
+    if (pid) {
+      entry = true;
+      text = text.slice(pid[0].length);
+    }
+    const stamp = text.match(/^\d{4}-\d{2}-\d{2}[ T][\d:.,]+\s*>?\s*|^\d{1,4}[/.]\d{1,2}[/.]\d{1,4}[ T][\d:.,]+\s*>?\s*/);
+    if (stamp) {
+      entry = true;
+      text = text.slice(stamp[0].length);
+    }
+    // In the legacy shape the message itself starts with "Program: "; that is not a
+    // level word. A level, when present, comes before it.
+    if (/^Program:\s*/i.test(text)) {
+      text = text.replace(/^Program:\s*/i, "");
+    } else {
+      const lvl = text.match(LEVEL);
+      if (lvl) {
+        entry = true;
+        level = normaliseLevel(lvl[1]);
+        text = text.slice(lvl[0].length);
+      }
     }
   }
   text = text.replace(/^Program:\s*/i, "");
-  return { message: text.trim(), level };
+  return { message: text.trim(), level, entry };
 }
 
 /** Split a log into per-run sections, keeping each section's own text. */
@@ -123,16 +149,25 @@ export function pickLog<T extends LogCandidate>(candidates: T[]): T | null {
 const ERRORISH =
   /\b(?:errors?|fatal)\b|exception|failed|could not|cannot|denied|refus/i;
 
-/** True for a line worth quoting as a failure: an error level, or error-ish text. */
+/** True for a line worth quoting as a failure: an error level, or (legacy) error text. */
 export function isErrorLine(line: string): boolean {
-  const { message, level } = parseLogLine(line);
+  const { message, level, entry } = parseLogLine(line);
   if (level === "error" || level === "fatal") return true;
-  return ERRORISH.test(message);
+  if (level) return false; // warn/info/debug: a recovered failure is not the reason
+  return entry && ERRORISH.test(message);
 }
 
-/** True when the text holds a line worth quoting as a failure. */
+/**
+ * True when the text holds a line worth quoting as a failure. When the log carries
+ * level words, only an error/fatal entry counts — a warning that was recovered from
+ * (Squirrel logs those with a stack trace) must not outrank a healthy log.
+ */
 export function hasErrorLine(text: string): boolean {
-  return text.split(/\r?\n/).some(isErrorLine);
+  const lines = text.split(/\r?\n/).map(parseLogLine);
+  if (lines.some((line) => line.level)) {
+    return lines.some((line) => line.level === "error" || line.level === "fatal");
+  }
+  return lines.some((line) => line.entry && ERRORISH.test(line.message));
 }
 
 /**
@@ -145,14 +180,20 @@ export function reasonLine(text: string): string | null {
     .map((line) => ({ line, ...parseLogLine(line) }))
     .filter((entry) => entry.message);
 
-  // Prefer an explicit error/fatal entry, and take its first line.
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const level = lines[i].level;
-    if (level === "error" || level === "fatal") return lines[i].line;
+  const hasLevels = lines.some((line) => line.level);
+  if (hasLevels) {
+    // The entry's own header line, never the stack frames under it; and a warn entry
+    // is a recovered failure, not the reason a restart did not happen.
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const level = lines[i].level;
+      if (level === "error" || level === "fatal") return lines[i].line;
+    }
+    return null;
   }
-  // Legacy logs have no level word: fall back to the last error-ish line.
+  // Legacy logs carry no level word: the last error-ish line that STARTS an entry,
+  // so a stack-trace line cannot become the quoted reason.
   for (let i = lines.length - 1; i >= 0; i -= 1) {
-    if (ERRORISH.test(lines[i].message)) return lines[i].line;
+    if (lines[i].entry && ERRORISH.test(lines[i].message)) return lines[i].line;
   }
   return null;
 }

@@ -46,6 +46,7 @@ is(
   {
     message: "Starting Squirrel Updater: --update x",
     level: "info",
+    entry: true,
   },
 );
 is(
@@ -66,6 +67,7 @@ is(
   {
     message: "Starting Squirrel Updater: --install .",
     level: undefined,
+    entry: true,
   },
 );
 
@@ -184,6 +186,38 @@ is(
   "mixed file keeps our run",
   /About to install to/.test(ourLogText(mixed)),
   true,
+);
+
+// Case W: a recovered failure is a warn with a stack trace, not the reason. Its
+// stack lines must not become "has an error", nor the quoted line.
+const recovered = String.raw`[14/12/26 03:50:14] info: Program: Starting Squirrel Updater: --update x
+[14/12/26 03:50:15] warn: Program: Failed to apply updates, falling back to full updates: System.IO.IOException: denied
+   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()
+--- End of stack trace from previous location where exception was thrown ---
+[14/12/26 03:50:20] info: Program: Writing files to app directory`;
+is("a recovered failure is not an error", hasErrorLine(recovered), false);
+is("a recovered failure is not quoted", reasonLine(recovered), null);
+
+// Case T: Squirrel lowercases the level with the machine's culture; Turkish "ınfo".
+const turkish = `[14/12/26 03:50:14] ınfo: Program: Starting Squirrel Updater: --update x
+[14/12/26 03:50:15] error: Program: boom
+[14/12/26 04:10:00] ınfo: Program: Starting Squirrel Updater: --processStart stoat-desktop.exe
+[14/12/26 04:10:01] ınfo: Program: Done`;
+is("a Turkish level word still starts a run", logSections(turkish).length, 2);
+is(
+  "the Turkish header is parsed as info",
+  parseLogLine("[14/12/26 03:50:14] ınfo: Program: x").level,
+  "info",
+);
+
+// Legacy logs: a stack-trace line never becomes the quoted reason.
+const legacy = String.raw`38480> 2026-08-03 22:52:52> Program: Starting Squirrel Updater: --update x
+38480> 2026-08-03 22:52:53> Program: Really couldn't apply updates!: System.IO.IOException: denied
+   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()`;
+is(
+  "a legacy stack line is not quoted",
+  reasonLine(legacy),
+  "38480> 2026-08-03 22:52:53> Program: Really couldn't apply updates!: System.IO.IOException: denied",
 );
 
 console.log(`squirrel-log: ${checks} checks OK`);
