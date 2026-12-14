@@ -68,7 +68,9 @@ export function parseLogLine(raw: string): LogLine {
 
   const bracket = text.match(/^\[([^\]]+)\]\s*(?:(\S+?):\s*)?(.*)$/);
   if (bracket) {
-    bracketed = true;
+    // Only a stamp-shaped bracket proves entry-hood: "[13,0] error: ..." is message
+    // text that happens to start with a bracket.
+    bracketed = /\d{1,2}[:.]\d{2}/.test(bracket[1]);
     // The stamp proves it is an entry; the word is a level unless it is "Program:"
     // (a level-less line) or absent.
     entry = true;
@@ -169,14 +171,6 @@ export function pickLog<T extends LogCandidate>(candidates: T[]): T | null {
 const ERRORISH =
   /\b(?:errors?|fatal)\b|exception|failed|could not|cannot|denied|refus/i;
 
-/** True for a line worth quoting as a failure: an error level, or (legacy) error text. */
-export function isErrorLine(line: string): boolean {
-  const { message, level, entry } = parseLogLine(line);
-  if (level === "error" || level === "fatal") return true;
-  if (level) return false; // warn/info/debug: a recovered failure is not the reason
-  return entry && ERRORISH.test(message);
-}
-
 /**
  * True when the text holds a line worth quoting as a failure. When the log carries
  * level words, only an error/fatal entry counts — a warning that was recovered from
@@ -184,15 +178,23 @@ export function isErrorLine(line: string): boolean {
  */
 export function hasErrorLine(text: string): boolean {
   const lines = text.split(/\r?\n/).map(parseLogLine);
-  if (lines.some((line) => line.level)) {
-    // Only a bracketed line is an entry in this format; a follow-on stack line that
-    // begins "Error:" is message text, not a new entry.
+  // The bracketed (Squirrel 2.x) shape is recognised by its own headers, not by "any
+  // level word": a pid-stamped legacy log can carry level words too and must keep the
+  // legacy rules.
+  const bracketedLevels = lines.some((line) => line.bracketed && line.level);
+  if (bracketedLevels) {
+    // Only a bracketed line is an entry here; a stack line beginning "Error:" is text.
     return lines.some(
       (line) =>
         line.bracketed && (line.level === "error" || line.level === "fatal"),
     );
   }
-  return lines.some((line) => line.entry && ERRORISH.test(line.message));
+  return lines.some(
+    (line) =>
+      line.level === "error" ||
+      line.level === "fatal" ||
+      (line.entry && ERRORISH.test(line.message)),
+  );
 }
 
 /**
@@ -203,9 +205,10 @@ export function reasonLine(text: string): string | null {
   const all = lastSection(text)
     .split(/\r?\n/)
     .map((line) => ({ line, ...parseLogLine(line) }));
-  // Mode is decided before empty messages are dropped, the same way hasErrorLine does.
-  const hasLevels = all.some((line) => line.level);
-  if (hasLevels) {
+  // Mode is decided the same way hasErrorLine does: by bracketed level headers, not by
+  // "any level word" (a pid-stamped legacy log can carry level words too).
+  const bracketedLevels = all.some((line) => line.bracketed && line.level);
+  if (bracketedLevels) {
     // The entry's own header line, never the stack frames under it; and a warn entry
     // is a recovered failure, not the reason a restart did not happen. An entry with
     // an empty message still counts (the caller shows its generic text then).
@@ -216,12 +219,13 @@ export function reasonLine(text: string): string | null {
     }
     return null;
   }
-  // Legacy logs carry no level word: the last error-ish line that STARTS an entry,
-  // so a stack-trace line cannot become the quoted reason.
-  const withText = all.filter((entry) => entry.message);
-  for (let i = withText.length - 1; i >= 0; i -= 1) {
-    if (withText[i].entry && ERRORISH.test(withText[i].message))
-      return withText[i].line;
+  // Legacy logs (pid/stamp shape, with or without level words): the last entry that is
+  // an error level or error-ish text, so a stack-trace line is never the reason.
+  for (let i = all.length - 1; i >= 0; i -= 1) {
+    const line = all[i];
+    if (line.level === "error" || line.level === "fatal") return line.line;
+    if (line.entry && line.message && ERRORISH.test(line.message))
+      return line.line;
   }
   return null;
 }

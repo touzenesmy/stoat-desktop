@@ -17,7 +17,6 @@ const { outputFiles } = await build({
 const {
   OUR_EXE,
   hasErrorLine,
-  isErrorLine,
   lastSection,
   logRank,
   logSections,
@@ -116,17 +115,17 @@ const failed = `[14/12/26 03:50:14] info: Program: Starting Squirrel Updater: --
 --- End of stack trace from previous location where exception was thrown ---`;
 is(
   "an error level is an error",
-  isErrorLine("[14/12/26 03:50:15] error: Program: boom"),
+  hasErrorLine("[14/12/26 03:50:15] error: Program: boom"),
   true,
 );
 is(
   "a fatal level is an error",
-  isErrorLine("[14/12/26 03:50:15] fatal: Program: boom"),
+  hasErrorLine("[14/12/26 03:50:15] fatal: Program: boom"),
   true,
 );
 is(
   "a routine line is not",
-  isErrorLine("[14/12/26 03:50:15] info: Program: Applying"),
+  hasErrorLine("[14/12/26 03:50:15] info: Program: Applying"),
   false,
 );
 is(
@@ -285,5 +284,26 @@ is(
   false,
 );
 is("and is not quoted", reasonLine(fakeEntry), null);
+
+// A pid-stamped legacy log that DOES carry level words keeps the legacy rules.
+const legacyLevels = String.raw`38480> 2026-08-03 22:52:52> Program: Starting Squirrel Updater: --update x
+38480> 2026-08-03 22:52:53> error: Program: Really couldn't apply updates!: denied`;
+is(
+  "a legacy log with a level word is still an error",
+  hasErrorLine(legacyLevels),
+  true,
+);
+is(
+  "and its level word is quoted",
+  /Really couldn't apply updates/.test(reasonLine(legacyLevels) || ""),
+  true,
+);
+
+// A bracket that is not a stamp ("[13,0] Error: ...") is message text.
+const fakeBracket = `[14/12/26 03:50:14] info: Program: Starting Squirrel Updater: --update x
+[14/12/26 03:50:15] warn: Program: Failed to apply updates
+[13,0] error: this is quoted text`;
+is("a non-stamp bracket is not an entry", hasErrorLine(fakeBracket), false);
+is("and is not quoted", reasonLine(fakeBracket), null);
 
 console.log(`squirrel-log: ${checks} checks OK`);
