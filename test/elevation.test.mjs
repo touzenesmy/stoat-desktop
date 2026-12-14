@@ -80,7 +80,18 @@ is(
   "no",
 );
 
-// The production probe on this platform: the platform gate, not the runner, decides.
-is("probe() on a non-Windows host says no", await probe(), "no");
+// The production probe. Off Windows the platform gate decides; on Windows the answer
+// depends on the runner (CI is windows-latest, whose token may be elevated), so only
+// "a definite answer, never a throw" is asserted there.
+if (process.platform === "win32") {
+  const answer = await probe();
+  is(
+    "probe() answers on Windows",
+    ["yes", "no", "unknown"].includes(answer),
+    true,
+  );
+} else {
+  is("probe() on a non-Windows host says no", await probe(), "no");
+}
 
 console.log(`elevation: ${checks} checks OK`);

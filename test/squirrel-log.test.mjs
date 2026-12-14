@@ -358,4 +358,20 @@ is(
   true,
 );
 
+// Leniency guards: mixed separators and version-ish strings are not stamps.
+const mixedTime = `09.12.26 22.52:52> Program: Starting Update
+09.12.26 22.52:53> ERROR: boom
+09.12.26 22.52:54> Program: Done`;
+is("a mixed-separator time is not a header", logSections(mixedTime).length, 0);
+// A three-part dotted stamp is indistinguishable from a version string; the marker
+// requirement is what keeps it from mattering (documented leniency, not a defect).
+const versionish = `1.2.3 4.56> Program: Starting Update
+1.2.3 4.57> Program: Starting ProcessStart
+1.2.3 4.58> Program: Done`;
+is(
+  "a version-ish stamp is accepted (documented leniency)",
+  logSections(versionish).length,
+  2,
+);
+
 console.log(`squirrel-log: ${checks} checks OK`);

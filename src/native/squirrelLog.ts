@@ -36,8 +36,11 @@ function messageOf(line: string): string {
 
 // Update.exe writes the stamp with the machine's regional separators (09/12/26,
 // 09.12.26), the updater writes ISO; accept both or a whole regional log fuses.
+// Date and time families match separately (09.12.26 22.52.52 or 2026-08-03
+// 22:52:52), never mixed, and the stamp must end at a boundary so a longer number
+// cannot prefix-match it.
 const STAMP =
-  /(?:\d{4}-\d{2}-\d{2}|\d{1,4}[/.]\d{1,2}[/.]\d{1,4})[ T]\d{1,2}[:.]\d{2}(?:[:.]\d{2})?/;
+  /(?:\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,4}\.\d{1,2}\.\d{1,4}[ T]\d{1,2}\.\d{2}(?:\.\d{2})?|\d{1,4}\/\d{1,2}\/\d{1,4}[ T]\d{1,2}:\d{2}(?::\d{2})?)(?=\s|>|$)/;
 
 // A line that BEGINS with the stamp (optionally after Update.exe's pid): what a real
 // run header looks like. A timestamp quoted inside an error is indented or prefixed.

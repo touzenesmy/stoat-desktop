@@ -11,11 +11,17 @@ const { outputFiles } = await build({
   platform: "node",
   target: "node20",
 });
-const { appendLogLine, startupLine, trimLines, safeServerUrl, MAX_LINES } =
-  await import(
-    "data:text/javascript;base64," +
-      Buffer.from(outputFiles[0].text).toString("base64")
-  );
+const {
+  appendLogLine,
+  startupLine,
+  trimLines,
+  safeServerUrl,
+  writeStartupLogWith,
+  MAX_LINES,
+} = await import(
+  "data:text/javascript;base64," +
+    Buffer.from(outputFiles[0].text).toString("base64")
+);
 
 let checks = 0;
 const is = (label, actual, expected) => {
@@ -88,5 +94,38 @@ is(
   "line one\nline two\n",
 );
 rmSync(dir, { recursive: true, force: true });
+
+// The writer's composition, not just its parts: a line with the launch's state and
+// the origin-only server, appended to the right file.
+const dir2 = mkdtempSync(path.join(tmpdir(), "stoat-startup2-"));
+writeStartupLogWith({
+  userDataDir: dir2,
+  version: "9.9.9",
+  platform: "win32",
+  arch: "x64",
+  osRelease: "10.0.19045",
+  buildUrl: "https://user:pass@x.example/app?tok=1",
+  koffi: "ok",
+  elevated: "unknown",
+  serverFallback: true,
+  now: new Date("2026-12-14T00:00:00.000Z"),
+});
+const written = readFileSync(path.join(dir2, "startup.log"), "utf8");
+is(
+  "the writer composes the launch line",
+  written.includes("v9.9.9 win32/x64 os=10.0.19045"),
+  true,
+);
+is(
+  "the server is origin-only",
+  written.includes("server=https://x.example"),
+  true,
+);
+is(
+  "the state words are recorded",
+  written.includes("koffi=ok elevated=unknown serverFallback=yes"),
+  true,
+);
+rmSync(dir2, { recursive: true, force: true });
 
 console.log(`startup-log: ${checks} checks OK`);

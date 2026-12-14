@@ -2,6 +2,7 @@
 // without a shell. See startupLog.ts for what writes the file.
 
 import fs from "node:fs";
+import path from "node:path";
 
 /** Append one line. Append-only on purpose: two instances can start together. */
 export function appendLogLine(file: string, line: string): void {
@@ -51,4 +52,33 @@ export function safeServerUrl(raw: string): string {
   } catch {
     return "unknown";
   }
+}
+
+export interface StartupDeps {
+  userDataDir: string;
+  version: string;
+  platform: string;
+  arch: string;
+  osRelease: string;
+  buildUrl: string;
+  koffi: string;
+  elevated: "yes" | "no" | "unknown";
+  serverFallback: boolean;
+  now?: Date;
+}
+
+/** Compose one line and append it. Separated from the Electron wiring so it is testable. */
+export function writeStartupLogWith(deps: StartupDeps): void {
+  const line = startupLine({
+    at: (deps.now ?? new Date()).toISOString(),
+    version: deps.version,
+    platform: deps.platform,
+    arch: deps.arch,
+    osRelease: deps.osRelease,
+    buildUrl: safeServerUrl(deps.buildUrl),
+    koffi: deps.koffi,
+    elevated: deps.elevated,
+    serverFallback: deps.serverFallback,
+  });
+  appendLogLine(path.join(deps.userDataDir, "startup.log"), line);
 }
