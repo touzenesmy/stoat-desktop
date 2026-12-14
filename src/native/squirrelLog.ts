@@ -57,7 +57,9 @@ export function logSections(text: string): string[] {
   let current: string[] = [];
   // The mode is set by the FIRST run header, not by any line: a stamped header
   // quoted verbatim inside a later error must not flip it and reject every genuine
-  // (unstamped) header after the quote.
+  // (unstamped) header after the quote. Known limit: a log that quotes another run's
+  // header verbatim at column 0 is indistinguishable from a real header — Squirrel
+  // does not escape such lines, and no column-0 rule can tell them apart.
   const firstHeader = text
     .split(/\r?\n/)
     .find((line) => MARKER.test(messageOf(line)));

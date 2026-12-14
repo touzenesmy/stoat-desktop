@@ -37,7 +37,12 @@ function probe(): Promise<Elevation> {
           // Killed at the timeout: unknown. "net session" also fails when the
           // Server (LanmanServer) service is stopped, so a plain failure is a
           // best-effort "no"; the dialog is a warning, not a gate.
-          if ((error as { killed?: boolean }).killed) return resolve("unknown");
+          // Killed at the timeout, or net.exe not found at all: the probe did not
+          // measure anything, and the log must not claim it did.
+          const code = (error as { code?: string }).code;
+          if ((error as { killed?: boolean }).killed || code === "ENOENT") {
+            return resolve("unknown");
+          }
           return resolve("no");
         },
       );

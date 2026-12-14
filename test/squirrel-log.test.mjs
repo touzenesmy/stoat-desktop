@@ -323,4 +323,23 @@ is(
 );
 is("its error stays in the run", isErrorLine(lastSection(quotedStamped)), true);
 
+// The same quoted header at COLUMN 0: the mode is decided by the first real header,
+// so this must not flip it and fuse the runs (the indented case alone would pass
+// against the old whole-file probe too).
+const quotedColumn0 = `Program: Starting Update
+Program: Starting install, writing to C:\\Users\\me\\AppData\\Local\\Stoat
+Program: ERROR: the previous log said
+2026-08-03 22:52:52> Program: Starting Update
+Program: Done`;
+is(
+  "a column-0 quoted header does not flip the mode",
+  logSections(quotedColumn0).length,
+  1,
+);
+is(
+  "the error stays in the run (column 0)",
+  isErrorLine(lastSection(quotedColumn0)),
+  true,
+);
+
 console.log(`squirrel-log: ${checks} checks OK`);

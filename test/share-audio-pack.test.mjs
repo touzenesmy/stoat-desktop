@@ -42,7 +42,20 @@ const is = (label, actual, expected) => {
 };
 
 // Fake runner root
+// Every fixture root goes away even when an assert throws mid-file, and a failed
+// removal is reported rather than swallowed.
+const fixtureRoots = [];
+process.on("exit", () => {
+  for (const dir of fixtureRoots) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (e) {
+      console.error("share-audio-pack: could not remove", dir, String(e));
+    }
+  }
+});
 const root = mkdtempSync(path.join(tmpdir(), "stoat-pack-"));
+fixtureRoots.push(root);
 const write = (rel, body) => {
   const file = path.join(root, rel);
   mkdirSync(path.dirname(file), { recursive: true });
@@ -115,6 +128,7 @@ checks += 1;
 // pnpm keeps node_modules entries as links into its store; the copy must follow
 // them (dereference), or the packaged app gets a link that cannot resolve.
 const linkRoot = mkdtempSync(path.join(tmpdir(), "stoat-pack-link-"));
+fixtureRoots.push(linkRoot);
 const store = path.join(linkRoot, "store", "koffi");
 mkdirSync(store, { recursive: true });
 writeFileSync(path.join(store, "package.json"), '{"version":"3.5.0"}');
@@ -152,6 +166,7 @@ is(
 // links in cpSync and Node 22 can leave them, so an end-to-end fixture would pass
 // on one runtime and fail on the other for reasons unrelated to our code.
 const linkDir = mkdtempSync(path.join(tmpdir(), "stoat-pack-links-"));
+fixtureRoots.push(linkDir);
 writeFileSync(path.join(linkDir, "real.txt"), "x");
 symlinkSync(path.join(linkDir, "real.txt"), path.join(linkDir, "alias.txt"));
 assert.throws(
@@ -161,6 +176,7 @@ assert.throws(
 );
 checks += 1;
 const cleanDir = mkdtempSync(path.join(tmpdir(), "stoat-pack-clean-"));
+fixtureRoots.push(cleanDir);
 writeFileSync(path.join(cleanDir, "real.txt"), "x");
 assert.doesNotThrow(() => assertNoLinks(cleanDir), "a clean tree passes");
 checks += 1;
