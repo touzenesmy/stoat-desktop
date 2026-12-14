@@ -119,9 +119,11 @@ if (acquiredLock) {
             "Windows will not let an installer or update replace a running elevated app, " +
             "so the next update can fail without a message. Close Stoat and start it normally " +
             '(double-click its shortcut), not with "Run as administrator".',
+          // "Continue anyway" is the default: on a PC with UAC disabled every launch
+          // is elevated, and a default "Quit" would quit on Enter for no reason.
           buttons: ["Quit now", "Continue anyway"],
-          defaultId: 0,
-          cancelId: 1,
+          defaultId: 1,
+          cancelId: 0,
           noLink: true,
         })
         .then(({ response }) => {
@@ -149,10 +151,12 @@ if (acquiredLock) {
       pendingDeepLink = undefined;
     }
 
-    // Windows specific fix for notifications
-    if (process.platform === "win32") {
-      app.setAppUserModelId("chat.stoat.notifications");
-    }
+    // Windows taskbar/notification identity: do NOT override it. Electron sets the
+    // Squirrel ID (com.squirrel.Stoat.stoat-desktop) before any app code runs, and
+    // Squirrel writes that same ID on the Start menu shortcut and on every pin it
+    // re-creates. Overriding it here gave one process two identities, which is how a
+    // pinned shortcut and the running window end up as two taskbar buttons until
+    // explorer.exe restarts.
 
     // our fork: announce a newer release and keep checking while the app runs
     registerUpdateIpc();

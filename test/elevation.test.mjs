@@ -58,7 +58,11 @@ is(
   classifyProbeError({ code: "UNKNOWN" }),
   "unknown",
 );
-is("other failures are no", classifyProbeError({}), "no");
+is(
+  "a failure with no code measured nothing",
+  classifyProbeError({}),
+  "unknown",
+);
 
 // The wiring, not just the classifier: a regression that drops the argument, or
 // resolves a killed probe as "no", must fail here.

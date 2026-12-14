@@ -218,17 +218,29 @@ function newestLog(): string | null {
     // newest: Squirrel writes a healthy Squirrel-ProcessStart.log on every relaunch,
     // and a scheduled check writes a healthy CheckForUpdate log, so time alone picks
     // a file with nothing to say.
+    // Squirrel rotates: Squirrel-Update.log and its .1.log are the same action, and a
+    // .1.log can hold runs that the .log no longer does. One candidate per action, the
+    // most recently modified file of the group, so an old error in a rotation cannot
+    // outrank the current run.
+    const byAction = new Map<string, { file: string; mtime: number }>();
+    for (const file of own) {
+      const base = path.basename(file).replace(/\.\d+\.log$/i, ".log").toLowerCase();
+      let mtime = 0;
+      try {
+        mtime = fs.statSync(file).mtimeMs;
+      } catch (_) {
+        /* unreadable */
+      }
+      const current = byAction.get(base);
+      if (!current || mtime > current.mtime) byAction.set(base, { file, mtime });
+    }
     const chosen = pickLog(
-      own.map((file) => {
-        let mtime = 0;
+      [...byAction.values()].map(({ file, mtime }) => {
         let hasError = false;
         try {
-          const st = fs.statSync(file);
-          mtime = st.mtimeMs;
-          // The LAST section: these logs are appended to, so an error from an old
-          // relaunch must not keep the file "interesting" for ever.
-          const text = fs.readFileSync(file, "utf8");
-          hasError = hasErrorLine(lastSection(text));
+          // The LAST section: an error from an old relaunch must not keep the file
+          // "interesting" for ever.
+          hasError = hasErrorLine(lastSection(fs.readFileSync(file, "utf8")));
         } catch (_) {
           /* unreadable: not a candidate for an error */
         }

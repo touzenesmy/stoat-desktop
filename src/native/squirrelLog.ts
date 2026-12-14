@@ -209,15 +209,19 @@ export function reasonLine(text: string): string | null {
   // "any level word" (a pid-stamped legacy log can carry level words too).
   const bracketedLevels = all.some((line) => line.bracketed && line.level);
   if (bracketedLevels) {
-    // The entry's own header line, never the stack frames under it; and a warn entry
-    // is a recovered failure, not the reason a restart did not happen. An entry with
-    // an empty message still counts (the caller shows its generic text then).
-    for (let i = all.length - 1; i >= 0; i -= 1) {
-      const { level, bracketed } = all[i];
-      if (bracketed && (level === "error" || level === "fatal"))
-        return all[i].line;
-    }
-    return null;
+    // The entry's own header line, never the stack frames under it; a warn entry is a
+    // recovered failure, not the reason a restart did not happen.
+    const entries = all.filter(
+      (line) => line.bracketed && (line.level === "error" || line.level === "fatal"),
+    );
+    if (!entries.length) return null;
+    // Squirrel logs the cause and then re-throws it, so a run usually ends with a
+    // generic "Finished with unhandled exception". Quote the last entry that is not
+    // that catch-all; if the run has only the catch-all, quote it.
+    const cause = [...entries]
+      .reverse()
+      .find((line) => !/^Finished with unhandled exception/i.test(line.message));
+    return (cause ?? entries[entries.length - 1]).line;
   }
   // Legacy logs (pid/stamp shape, with or without level words): the last entry that is
   // an error level or error-ish text, so a stack-trace line is never the reason.

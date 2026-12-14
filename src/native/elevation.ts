@@ -38,10 +38,13 @@ export function classifyProbeError(
   if (!error) return "unknown";
   if (error.killed) return "unknown";
   // A string code is a spawn failure (ENOENT, EACCES, EPERM, UNKNOWN): the command
-  // never ran, so nothing was measured. A numeric code is net's exit status, which
-  // is the ordinary not-elevated (access denied) answer.
+  // never ran, so nothing was measured.
   if (typeof error.code === "string") return "unknown";
-  return "no";
+  // A numeric code is net's exit status. Only access denied (system error 5, which
+  // net reports as 2 or 5 depending on the build) is evidence of a non-elevated
+  // token; a stopped Server service (2114) and anything else measured nothing.
+  if (error.code === 2 || error.code === 5) return "no";
+  return "unknown";
 }
 
 /** The execFile shape the probe needs, so the wiring can be tested with stubs. */

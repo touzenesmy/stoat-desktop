@@ -306,4 +306,28 @@ const fakeBracket = `[14/12/26 03:50:14] info: Program: Starting Squirrel Update
 is("a non-stamp bracket is not an entry", hasErrorLine(fakeBracket), false);
 is("and is not quoted", reasonLine(fakeBracket), null);
 
+// Squirrel logs the cause and then re-throws it: the run ends with a generic fatal,
+// which must not be what the pill quotes.
+const catchAll = `[14/12/26 03:50:14] info: Program: Starting Squirrel Updater: --processStart stoat-desktop.exe
+[14/12/26 03:50:15] error: Program: File C:\Users\me\AppData\Local\Stoat\app-1.6.76\stoat-desktop.exe doesn't exist in current release
+[14/12/26 03:50:16] fatal: Finished with unhandled exception: System.ArgumentException: Value does not fall within the expected range.`;
+is(
+  "the cause wins over the catch-all",
+  /doesn't exist in current release/.test(reasonLine(catchAll) || ""),
+  true,
+);
+is(
+  "the catch-all is not quoted",
+  /Finished with unhandled exception/.test(reasonLine(catchAll) || ""),
+  false,
+);
+
+// A regional time separator that is a word (fr-CA writes "22 h 20 h 05").
+const frCa = `[13-12-26 22 h 20 h 05] info: Program: Starting Squirrel Updater: --update x
+[13-12-26 22 h 20 h 06] warn: Program: Failed to apply updates, falling back to full updates
+[13-12-26 22 h 20 h 07] info: Program: Starting Squirrel Updater: --processStart stoat-desktop.exe
+[13-12-26 22 h 20 h 08] info: Program: Done`;
+is("a word-separated stamp still splits runs", logSections(frCa).length, 2);
+is("a recovered warning is not quoted under it", reasonLine(frCa), null);
+
 console.log(`squirrel-log: ${checks} checks OK`);
