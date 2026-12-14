@@ -47,6 +47,7 @@ is(
     message: "Starting Squirrel Updater: --update x",
     level: "info",
     entry: true,
+    bracketed: true,
   },
 );
 is(
@@ -68,6 +69,7 @@ is(
     message: "Starting Squirrel Updater: --install .",
     level: undefined,
     entry: true,
+    bracketed: false,
   },
 );
 
@@ -271,5 +273,17 @@ is(
   reasonLine("[14/12/26 03:50:14] error:"),
   "[14/12/26 03:50:14] error:",
 );
+
+// A follow-on stack line that happens to begin "Error:" is message text, not an entry.
+const fakeEntry = `[14/12/26 03:50:14] info: Program: Starting Squirrel Updater: --update x
+[14/12/26 03:50:15] warn: Program: Failed to apply updates, falling back
+Error: this is quoted text inside the message
+   at Something.Throw()`;
+is(
+  "an unbracketed Error: line is not an entry",
+  hasErrorLine(fakeEntry),
+  false,
+);
+is("and is not quoted", reasonLine(fakeEntry), null);
 
 console.log(`squirrel-log: ${checks} checks OK`);

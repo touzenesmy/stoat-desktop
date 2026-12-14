@@ -66,11 +66,16 @@ export function probeWith(
   if (platform !== "win32") return Promise.resolve("unknown");
   return new Promise((resolve) => {
     try {
-      run(NET_EXE, ["session"], { timeout: 2500, windowsHide: true }, (error) => {
-        // No error means the command succeeded — the only evidence of an elevated
-        // token; everything else goes through the classifier.
-        resolve(error ? classifyProbeError(error) : "yes");
-      });
+      run(
+        NET_EXE,
+        ["session"],
+        { timeout: 2500, windowsHide: true },
+        (error) => {
+          // No error means the command succeeded — the only evidence of an elevated
+          // token; everything else goes through the classifier.
+          resolve(error ? classifyProbeError(error) : "yes");
+        },
+      );
     } catch {
       resolve("unknown");
     }

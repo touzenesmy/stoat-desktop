@@ -55,6 +55,8 @@ export interface LogLine {
   level?: string;
   /** True when this line starts a log entry (it carries a stamp, pid or level). */
   entry: boolean;
+  /** True for the bracketed shape Squirrel 2.x writes ("[stamp] level: ..."). */
+  bracketed: boolean;
 }
 
 /** Remove the envelope: BOM, bracket or pid/timestamp stamp, level, "Program: ". */
@@ -62,9 +64,11 @@ export function parseLogLine(raw: string): LogLine {
   let text = raw.replace(/^\uFEFF/, "").trimStart();
   let level: string | undefined;
   let entry = false;
+  let bracketed = false;
 
   const bracket = text.match(/^\[([^\]]+)\]\s*(?:(\S+?):\s*)?(.*)$/);
   if (bracket) {
+    bracketed = true;
     // The stamp proves it is an entry; the word is a level unless it is "Program:"
     // (a level-less line) or absent.
     entry = true;
@@ -78,7 +82,9 @@ export function parseLogLine(raw: string): LogLine {
       entry = true;
       text = text.slice(pid[0].length);
     }
-    const stamp = text.match(/^\d{4}-\d{2}-\d{2}[ T][\d:.,]+\s*>?\s*|^\d{1,4}[/.]\d{1,2}[/.]\d{1,4}[ T][\d:.,]+\s*>?\s*/);
+    const stamp = text.match(
+      /^\d{4}-\d{2}-\d{2}[ T][\d:.,]+\s*>?\s*|^\d{1,4}[/.]\d{1,2}[/.]\d{1,4}[ T][\d:.,]+\s*>?\s*/,
+    );
     if (stamp) {
       entry = true;
       text = text.slice(stamp[0].length);
@@ -97,7 +103,7 @@ export function parseLogLine(raw: string): LogLine {
     }
   }
   text = text.replace(/^Program:\s*/i, "");
-  return { message: text.trim(), level, entry };
+  return { message: text.trim(), level, entry, bracketed };
 }
 
 /** Split a log into per-run sections, keeping each section's own text. */
@@ -179,7 +185,12 @@ export function isErrorLine(line: string): boolean {
 export function hasErrorLine(text: string): boolean {
   const lines = text.split(/\r?\n/).map(parseLogLine);
   if (lines.some((line) => line.level)) {
-    return lines.some((line) => line.level === "error" || line.level === "fatal");
+    // Only a bracketed line is an entry in this format; a follow-on stack line that
+    // begins "Error:" is message text, not a new entry.
+    return lines.some(
+      (line) =>
+        line.bracketed && (line.level === "error" || line.level === "fatal"),
+    );
   }
   return lines.some((line) => line.entry && ERRORISH.test(line.message));
 }
@@ -199,8 +210,9 @@ export function reasonLine(text: string): string | null {
     // is a recovered failure, not the reason a restart did not happen. An entry with
     // an empty message still counts (the caller shows its generic text then).
     for (let i = all.length - 1; i >= 0; i -= 1) {
-      const level = all[i].level;
-      if (level === "error" || level === "fatal") return all[i].line;
+      const { level, bracketed } = all[i];
+      if (bracketed && (level === "error" || level === "fatal"))
+        return all[i].line;
     }
     return null;
   }
@@ -208,7 +220,8 @@ export function reasonLine(text: string): string | null {
   // so a stack-trace line cannot become the quoted reason.
   const withText = all.filter((entry) => entry.message);
   for (let i = withText.length - 1; i >= 0; i -= 1) {
-    if (withText[i].entry && ERRORISH.test(withText[i].message)) return withText[i].line;
+    if (withText[i].entry && ERRORISH.test(withText[i].message))
+      return withText[i].line;
   }
   return null;
 }
@@ -225,7 +238,11 @@ export function logRank(file: string): number {
   const name = path.basename(file).toLowerCase();
   // ProcessStart is Update.exe relaunching the app: when that is what failed, its log
   // is the only place the reason exists.
-  if (name.includes("-update") || name.includes("-install") || name.includes("-processstart"))
+  if (
+    name.includes("-update") ||
+    name.includes("-install") ||
+    name.includes("-processstart")
+  )
     return 0;
   // A bare Squirrel.log (or its rotation) is an older build's log: ours, but less
   // specific than an action-named one.
