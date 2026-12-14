@@ -27,6 +27,7 @@ const {
   ourLogText,
   pickLog,
   squirrelLogIsOurs,
+  stripLogPrefix,
 } = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].text).toString("base64")
@@ -232,6 +233,53 @@ is(
   "an old error is not the last section",
   isErrorLine(lastSection(appended)),
   false,
+);
+
+// Two of our runs in one shared file stay two sections (no fused boundary).
+const twoOurs =
+  `2026-12-13 09:00:00> Program: Starting Squirrel Updater: --install .\n` +
+  `2026-12-13 09:00:01> Program: Starting install, writing to C:\\Users\\me\\AppData\\Local\\Stoat\n` +
+  `2025-04-11 15:25:01> Program: Starting Squirrel Updater: --install . --exeName=MSTeamsSetup.exe\n` +
+  `2026-12-13 09:10:00> Program: Starting Squirrel Updater: --install .\n` +
+  `2026-12-13 09:10:01> Program: Starting install, writing to C:\\Users\\me\\AppData\\Local\\Stoat`;
+is(
+  "two our-runs stay separated",
+  ourLogText(twoOurs).includes("Stoat\n2026-12-13 09:10:00"),
+  true,
+);
+is(
+  "the foreign run is still dropped",
+  /MSTeams/.test(ourLogText(twoOurs)),
+  false,
+);
+
+// A quoted marker line inside an error does not split when the file carries stamps.
+const quoted = `2026-12-14 10:00:00> Program: Starting Squirrel Updater: --install . --exeName=stoat-desktop.exe
+2026-12-14 10:00:01> ERROR: cannot copy the file, log said
+  Starting Update
+2026-12-14 10:00:02> Program: Done`;
+is("a quoted marker line does not split", logSections(quoted).length, 1);
+is("the quoted line stays in the run", /Done/.test(lastSection(quoted)), true);
+
+// Marker-less file: bounded, so an ancient error is not "the latest run" for ever.
+const noMarkers = Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n");
+is(
+  "marker-less fallback is bounded",
+  lastSection(noMarkers).split("\n").length,
+  200,
+);
+
+is(
+  "the pid and timestamp prefix is stripped",
+  stripLogPrefix("38480> 2026-08-03 22:52:52> Program: FAILED to copy"),
+  "FAILED to copy",
+);
+is(
+  "a spaced --exeName is still ours",
+  squirrelLogIsOurs(
+    "Program: Starting Squirrel Updater: --install . --exeName stoat-desktop.exe",
+  ),
+  true,
 );
 
 console.log(`squirrel-log: ${checks} checks OK`);

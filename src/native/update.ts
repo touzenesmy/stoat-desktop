@@ -37,6 +37,7 @@ import {
   ourLogText,
   pickLog,
   squirrelLogIsOurs,
+  stripLogPrefix,
 } from "./squirrelLog";
 
 // Self-hosted Squirrel feed: the directory that holds RELEASES and the newest
@@ -273,7 +274,9 @@ function lastSquirrelError(): string | undefined {
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
-    const bad = sectionRaw.filter(isErrorLine).map(stripStamp);
+    const bad = sectionRaw
+      .filter(isErrorLine)
+      .map((line) => stripLogPrefix(stripStamp(line)));
     if (!bad.length) return undefined;
     const line = bad[bad.length - 1].replace(/^\s+at\s+.*$/, "");
     return line ? line.slice(0, 200) : undefined;

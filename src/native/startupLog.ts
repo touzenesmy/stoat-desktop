@@ -8,13 +8,12 @@
 // Only versions and state words are written: no window titles, no channel names,
 // no user data.
 
-import fs from "node:fs";
 import path from "node:path";
 
 import { app } from "electron";
 
 import { isElevated } from "./elevation";
-import { safeServerUrl, startupLine, trimLines } from "./startupLogLine";
+import { safeServerUrl, startupLine } from "./startupLogLine";
 import { BUILD_URL, BUILD_URL_FALLBACK } from "./window";
 import { winpidStatus } from "./winpid";
 
@@ -33,17 +32,10 @@ export async function writeStartupLog(): Promise<void> {
       elevated: await isElevated(),
       serverFallback: BUILD_URL_FALLBACK,
     });
-    // Append, do not read-modify-write: an elevated instance and a normal one can
-    // start at the same moment (the dialog invites exactly that), and the rewrite
-    // would drop one line. Trim rarely, when the file has grown.
-    fs.appendFileSync(file, `${line}\n`);
-    try {
-      if (fs.statSync(file).size > 64 * 1024) {
-        fs.writeFileSync(file, trimLines(fs.readFileSync(file, "utf8")));
-      }
-    } catch (_) {
-      /* trimming is housekeeping */
-    }
+    // Append only: an elevated instance and a normal one can start at the same
+    // moment (the dialog invites exactly that), and any read-modify-write trim would
+    // drop one of their lines. ~100 bytes per launch, so growth is not a problem;
+    // trimLines stays exported for anyone who wants to shrink it by hand.
   } catch (_) {
     /* best effort: the app must start even when the profile is read-only */
   }

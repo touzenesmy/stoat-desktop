@@ -34,7 +34,12 @@ function messageOf(line: string): string {
   return (cut >= 0 ? line.slice(cut + 2) : line).trim();
 }
 
-function startsRun(line: string): boolean {
+const STAMP = /\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/;
+
+function startsRun(line: string, hasStamps: boolean): boolean {
+  // A quoted log line inside an error message can begin with the marker verbatim;
+  // requiring the timestamp real run headers carry keeps it from splitting a run.
+  if (hasStamps && !STAMP.test(line)) return false;
   return MARKER.test(messageOf(line));
 }
 
@@ -43,12 +48,13 @@ export function logSections(text: string): string[] {
   if (!text) return [];
   const sections: string[] = [];
   let current: string[] = [];
+  const hasStamps = STAMP.test(text);
   for (const line of text.split(/\r?\n/)) {
-    if (startsRun(line) && current.length) {
+    if (startsRun(line, hasStamps) && current.length) {
       sections.push(current.join("\n"));
       current = [];
     }
-    if (current.length || startsRun(line)) current.push(line);
+    if (current.length || startsRun(line, hasStamps)) current.push(line);
     else if (/\S/.test(line)) {
       // text before the first marker is a truncated head, not a run
     }
@@ -59,7 +65,7 @@ export function logSections(text: string): string[] {
 
 function isOurSection(section: string): boolean {
   // Quoted and unquoted forms both occur: --exeName=x.exe and --exeName="x.exe".
-  const named = section.match(/--exeName="?([^\s"]+)"?/i);
+  const named = section.match(/--exeName(?:=|\s+)"?([^\s"]+)"?/i);
   if (named) return named[1].toLowerCase() === OUR_EXE;
   // No --exeName in this run (every Setup.exe run, and older Squirrel): the key
   // is the install path it prints (%LOCALAPPDATA%\Stoat\app-1.6.x\...), never a
@@ -98,6 +104,17 @@ export function pickLog<T extends LogCandidate>(candidates: T[]): T | null {
     )[0];
 }
 
+/** Drop a Squirrel line prefix: "38480> 2026-08-03 22:52:52> Program: " and friends. */
+export function stripLogPrefix(line: string): string {
+  return line
+    .replace(/^\s*\d+>\s*/, "") // Update.exe's pid stamp
+    .replace(/^\[[^\]]+\]\s*/, "") // [timestamp]
+    .replace(/^\d{4}-\d{2}-\d{2}[ T][\d:.,]+\s*>?\s*/, "")
+    .replace(/^(?:info|warn|error|debug|fatal|verbose):?\s*/i, "")
+    .replace(/^Program:\s*/i, "")
+    .trim();
+}
+
 const ERRORISH =
   /\b(?:errors?|fatal)\b|exception|failed|could not|cannot|denied|refus/i;
 
@@ -112,8 +129,12 @@ export function hasErrorLine(text: string): boolean {
 }
 
 /** The most recent run in a file: Squirrel appends, so an old error must not stick. */
-export function lastSection(text: string): string {
-  return logSections(text).pop() ?? text;
+export function lastSection(text: string, fallbackLines = 200): string {
+  const sections = logSections(text);
+  if (sections.length) return sections[sections.length - 1];
+  // No run header anywhere (old or truncated log): the newest lines are the best
+  // guess, bounded so a very old error cannot keep the file "interesting" for ever.
+  return text.split(/\r?\n/).slice(-fallbackLines).join("\n");
 }
 
 /** 0 = explains a failed install/relaunch, 2 = routine check. */
@@ -133,5 +154,7 @@ export function logRank(file: string): number {
 
 /** Only our runs, concatenated — what the shell may quote or show. */
 export function ourLogText(text: string): string {
-  return logSections(text).filter(isOurSection).join("");
+  // Newline, not "": sections carry no trailing newline of their own, and without a
+  // separator the boundary is fused in the copy the user is shown.
+  return logSections(text).filter(isOurSection).join("\n");
 }
