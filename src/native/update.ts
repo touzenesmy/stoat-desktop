@@ -149,7 +149,11 @@ function ownLogFiles(): string[] {
         // line as the reason a restart failed
         // A bare Squirrel.log is what older Squirrel builds wrote next to the app;
         // version-specific ones name the action.
-        if (/^(?:Squirrel\.log|Squirrel-(?:CheckForUpdate|Update|Install)[^.]*\.log)$/i.test(entry))
+        if (
+          /^(?:Squirrel\.log|Squirrel-(?:CheckForUpdate|Update|Install|ProcessStart)[^.]*\.log)$/i.test(
+            entry,
+          )
+        )
           files.push(path.join(root, entry));
       }
     } catch (_) {
@@ -199,7 +203,14 @@ function newestOf(files: string[]): string | null {
 /** Update/Install logs explain a failed restart; a routine check must not win. */
 function logRank(file: string): number {
   const name = path.basename(file).toLowerCase();
-  if (name.includes("-update") || name.includes("-install")) return 0;
+  // ProcessStart is Update.exe relaunching the app: when that is what failed, its log
+  // is the only place the reason exists.
+  if (
+    name.includes("-update") ||
+    name.includes("-install") ||
+    name.includes("-processstart")
+  )
+    return 0;
   if (name === "squirrel.log") return 1;
   return 2; // Squirrel-CheckForUpdate.log — runs every 15 min, rarely the reason
 }
@@ -249,9 +260,12 @@ function lastSquirrelError(): string | undefined {
   const file = newestLog();
   if (!file) return undefined;
   try {
-    // Only our runs: a shared file may end with another app's section, and the
-    // last error line would then be theirs.
-    const tail = ourLogText(fs.readFileSync(file, "utf8")).slice(-12000);
+    // A file in our install root is ours by location, and its early failures may
+    // never print a Stoat path, so no section filtering there. A shared file may end
+    // with another app's section; only that case is filtered.
+    const fileText = fs.readFileSync(file, "utf8");
+    const text = isSharedLog(file) ? ourLogText(fileText) : fileText;
+    const tail = text.slice(-12000);
     // `stripStamp` removes the level, so judge the RAW line: "Couldn't acquire
     // update lock" has no keyword of its own
     const raw = tail

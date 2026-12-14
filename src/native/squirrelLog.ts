@@ -23,7 +23,9 @@ const START = /Starting Squirrel Updater/i;
 /** Split a log into per-run sections, keeping each section's own text. */
 export function logSections(text: string): string[] {
   if (!text) return [];
-  const parts = text.split(/(?=Starting Squirrel Updater)/i).filter((p) => p.trim() !== "");
+  const parts = text
+    .split(/(?=Starting Squirrel Updater)/i)
+    .filter((p) => p.trim() !== "");
   // Text before the first marker (a truncated head) is not a section of its own.
   return parts.filter((p) => START.test(p));
 }
@@ -45,7 +47,5 @@ export function squirrelLogIsOurs(text: string): boolean {
 
 /** Only our runs, concatenated — what the shell may quote or show. */
 export function ourLogText(text: string): string {
-  return logSections(text)
-    .filter(isOurSection)
-    .join("");
+  return logSections(text).filter(isOurSection).join("");
 }

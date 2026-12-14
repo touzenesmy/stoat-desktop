@@ -118,7 +118,7 @@ if (acquiredLock) {
           detail:
             "Windows will not let an installer or update replace a running elevated app, " +
             "so the next update can fail without a message. Close Stoat and start it normally " +
-            "(double-click its shortcut), not with \"Run as administrator\".",
+            '(double-click its shortcut), not with "Run as administrator".',
           buttons: ["Quit now", "Continue anyway"],
           defaultId: 0,
           cancelId: 1,

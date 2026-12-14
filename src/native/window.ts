@@ -29,11 +29,21 @@ import { pidOfWindow } from "./winpid";
 export let mainWindow: BrowserWindow;
 
 // currently in-use build
-export const BUILD_URL = new URL(
-  app.commandLine.hasSwitch("force-server")
+function buildUrl(): URL {
+  const fallback = "https://discord.boukouro.com/app";
+  const raw = app.commandLine.hasSwitch("force-server")
     ? app.commandLine.getSwitchValue("force-server")
-    : /*MAIN_WINDOW_VITE_DEV_SERVER_URL ??*/ "https://discord.boukouro.com/app",
-);
+    : /*MAIN_WINDOW_VITE_DEV_SERVER_URL ??*/ fallback;
+  try {
+    return new URL(raw);
+  } catch {
+    // A malformed switch must not stop the app before the startup log can record
+    // anything: fall back to the default server instead of throwing at module load.
+    return new URL(fallback);
+  }
+}
+
+export const BUILD_URL = buildUrl();
 
 // load the window icon
 const windowIcon = nativeImage.createFromDataURL(windowIconAsset);

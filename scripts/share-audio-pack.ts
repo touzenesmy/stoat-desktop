@@ -68,29 +68,32 @@ export function copyShareAudio(
 
 /** Throw if the copied tree contains any symbolic link. */
 export function assertNoLinks(dir: string): void {
-  for (const entry of fs.readdirSync(dir, {
-    recursive: true,
-    withFileTypes: true,
-  })) {
-    const where =
-      (entry as unknown as { parentPath?: string }).parentPath ?? dir;
-    const full = path.join(where, entry.name);
-    // isSymbolicLink() is not enough on Windows: a junction is a reparse point that
-    // Dirent may report as a directory. readlink succeeding is the positive test for
-    // any link kind, so it decides.
-    let links = entry.isSymbolicLink();
-    if (!links) {
-      try {
-        fs.readlinkSync(full);
-        links = true;
-      } catch (_) {
-        /* not a link */
+  // Explicit stack, checking each entry before descending: readdir's own recursion
+  // would enumerate a linked directory's target before this could stop it.
+  const pending: string[] = [dir];
+  while (pending.length) {
+    const here = pending.pop() as string;
+    for (const entry of fs.readdirSync(here, { withFileTypes: true })) {
+      const full = path.join(here, entry.name);
+      // isSymbolicLink() is not enough on Windows: a junction is a reparse point that
+      // Dirent may report as a directory. readlink succeeding is the positive test for
+      // any link kind, so it decides.
+      let links = entry.isSymbolicLink();
+      if (!links) {
+        try {
+          fs.readlinkSync(full);
+          links = true;
+        } catch (_) {
+          /* not a link */
+        }
       }
+      if (links) {
+        throw new Error(
+          `${full} is a link (symlink or junction): the package would ship a link ` +
+            `instead of a file. Copy from a link-free tree or extend the hook.`,
+        );
+      }
+      if (entry.isDirectory()) pending.push(full);
     }
-    if (!links) continue;
-    throw new Error(
-      `${full} is a link (symlink or junction): the package would ship a link ` +
-        `instead of a file. Copy from a link-free tree or extend the hook.`,
-    );
   }
 }

@@ -27,7 +27,9 @@ export function startupLine(info: {
 
 export function trimLines(text: string, max = MAX_LINES): string {
   const lines = text.split("\n").filter(Boolean);
-  return lines.length <= max ? lines.join("\n") + "\n" : lines.slice(-max).join("\n") + "\n";
+  return lines.length <= max
+    ? lines.join("\n") + "\n"
+    : lines.slice(-max).join("\n") + "\n";
 }
 
 /**

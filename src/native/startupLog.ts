@@ -14,8 +14,8 @@ import path from "node:path";
 import { app } from "electron";
 
 import { isElevated } from "./elevation";
-import { BUILD_URL } from "./window";
 import { safeServerUrl, startupLine, trimLines } from "./startupLogLine";
+import { BUILD_URL } from "./window";
 import { winpidStatus } from "./winpid";
 
 /** Append this launch to `startup.log`; never throws, never blocks the window. */
