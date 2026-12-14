@@ -15,6 +15,8 @@
 //
 // Kept free of Electron imports so test/squirrel-log.test.mjs can run it.
 
+import path from "node:path";
+
 /** The executable name Squirrel records for this app (forge.config.ts, execName). */
 export const OUR_EXE = "stoat-desktop.exe";
 
@@ -74,9 +76,34 @@ export function pickLog<T extends LogCandidate>(candidates: T[]): T | null {
 const ERRORISH =
   /\b(?:error|fatal)\b|exception|failed|could not|cannot|denied|refus/i;
 
+/** True for a line worth quoting as a failure. One rule, used by selection and quoting. */
+export function isErrorLine(line: string): boolean {
+  return ERRORISH.test(line);
+}
+
 /** True when the text holds a line worth quoting as a failure. */
 export function hasErrorLine(text: string): boolean {
-  return text.split(/\r?\n/).some((line) => ERRORISH.test(line));
+  return text.split(/\r?\n/).some(isErrorLine);
+}
+
+/** The most recent run in a file: Squirrel appends, so an old error must not stick. */
+export function lastSection(text: string): string {
+  return logSections(text).pop() ?? text;
+}
+
+/** 0 = explains a failed install/relaunch, 2 = routine check. */
+export function logRank(file: string): number {
+  const name = path.basename(file).toLowerCase();
+  // ProcessStart is Update.exe relaunching the app: when that is what failed, its log
+  // is the only place the reason exists.
+  if (
+    name.includes("-update") ||
+    name.includes("-install") ||
+    name.includes("-processstart")
+  )
+    return 0;
+  if (name === "squirrel.log") return 1;
+  return 2; // Squirrel-CheckForUpdate.log — runs every 15 min, rarely the reason
 }
 
 /** Only our runs, concatenated — what the shell may quote or show. */

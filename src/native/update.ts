@@ -30,6 +30,9 @@ import { BrowserWindow, app, autoUpdater, ipcMain, shell } from "electron";
 import { beginQuit, cancelQuit } from "./quitState";
 import {
   hasErrorLine,
+  isErrorLine,
+  lastSection,
+  logRank,
   ourLogText,
   pickLog,
   squirrelLogIsOurs,
@@ -205,21 +208,6 @@ function newestOf(files: string[]): string | null {
  * of our runs. Never ranked by mtime across both: another app writing to the
  * shared file later would otherwise make it "the newest" and be quoted or shown.
  */
-/** Update/Install logs explain a failed restart; a routine check must not win. */
-function logRank(file: string): number {
-  const name = path.basename(file).toLowerCase();
-  // ProcessStart is Update.exe relaunching the app: when that is what failed, its log
-  // is the only place the reason exists.
-  if (
-    name.includes("-update") ||
-    name.includes("-install") ||
-    name.includes("-processstart")
-  )
-    return 0;
-  if (name === "squirrel.log") return 1;
-  return 2; // Squirrel-CheckForUpdate.log — runs every 15 min, rarely the reason
-}
-
 function newestLog(): string | null {
   const own = ownLogFiles();
   if (own.length) {
@@ -234,8 +222,10 @@ function newestLog(): string | null {
         try {
           const st = fs.statSync(file);
           mtime = st.mtimeMs;
+          // The LAST section: these logs are appended to, so an error from an old
+          // relaunch must not keep the file "interesting" for ever.
           const text = fs.readFileSync(file, "utf8");
-          hasError = hasErrorLine(isSharedLog(file) ? ourLogText(text) : text);
+          hasError = hasErrorLine(lastSection(text));
         } catch (_) {
           /* unreadable: not a candidate for an error */
         }
@@ -289,13 +279,7 @@ function lastSquirrelError(): string | undefined {
       )
       .lastIndexOf(true);
     const sectionRaw = startRaw >= 0 ? raw.slice(startRaw) : raw;
-    const bad = sectionRaw
-      .filter(
-        (l) =>
-          /\b(?:error|fatal)\b/i.test(l) ||
-          /error|exception|failed|could not|cannot|denied|refus/i.test(l),
-      )
-      .map(stripStamp);
+    const bad = sectionRaw.filter(isErrorLine).map(stripStamp);
     if (!bad.length) return undefined;
     const line = bad[bad.length - 1].replace(/^\s+at\s+.*$/, "");
     return line ? line.slice(0, 200) : undefined;

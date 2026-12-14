@@ -20,6 +20,9 @@ const { outputFiles } = await build({
 const {
   OUR_EXE,
   hasErrorLine,
+  isErrorLine,
+  lastSection,
+  logRank,
   logSections,
   ourLogText,
   pickLog,
@@ -178,6 +181,30 @@ is(
 is(
   "routine lines are not errors",
   hasErrorLine("2026-01-01> Program: Starting Squirrel Updater"),
+  false,
+);
+
+// The ranking decides which file is quoted; it is pure, so it is covered here.
+is(
+  "update/install/processStart explain a failure",
+  logRank("/root/Squirrel-Update.log"),
+  0,
+);
+is(
+  "ProcessStart ranks with them",
+  logRank("/root/Squirrel-ProcessStart.log"),
+  0,
+);
+is("a bare root Squirrel.log is second", logRank("/root/Squirrel.log"), 1);
+is("a routine check is last", logRank("/root/Squirrel-CheckForUpdate.log"), 2);
+
+// Appended logs: only the newest run counts, so an old error cannot keep a file
+// "interesting" for ever.
+const appended = `${ours}\n2026-12-14 10:00:00> Program: Starting Squirrel Updater: --install .\n2026-12-14 10:00:01> Program: Done`;
+is("last section is the newest run", /Done/.test(lastSection(appended)), true);
+is(
+  "an old error is not the last section",
+  isErrorLine(lastSection(appended)),
   false,
 );
 

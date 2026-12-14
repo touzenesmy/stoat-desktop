@@ -71,6 +71,11 @@ jobs:
           npx eslint src 2>&1 | Tee-Object -FilePath make.log -Append
           exit $LASTEXITCODE
 
+      # The suite that guards this range (share audio, packaging, Squirrel logs,
+      # startup log). Without this step a green release proves only that it builds.
+      - name: Tests
+        run: npm test
+
       - name: Build installer
         shell: pwsh
         # Only the Windows makers: the repo also configures the Flatpak maker.
