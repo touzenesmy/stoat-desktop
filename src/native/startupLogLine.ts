@@ -4,9 +4,24 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** Append one line. Append-only on purpose: two instances can start together. */
-export function appendLogLine(file: string, line: string): void {
+/**
+ * Append one line, then trim to MAX_LINES once the file grows past `trimAfterBytes`.
+ * The writer runs under the single-instance lock, so the rewrite cannot race another
+ * launch; the append keeps the common case cheap.
+ */
+export function appendLogLine(
+  file: string,
+  line: string,
+  trimAfterBytes = 256 * 1024,
+): void {
   fs.appendFileSync(file, `${line}\n`);
+  try {
+    if (fs.statSync(file).size > trimAfterBytes) {
+      fs.writeFileSync(file, trimLines(fs.readFileSync(file, "utf8")));
+    }
+  } catch (_) {
+    /* trimming is housekeeping */
+  }
 }
 
 /** Keep the file small: about a month of launches. */

@@ -36,7 +36,11 @@ export function classifyProbeError(
   // A missing error is not evidence of anything: only an actual failure of the
   // command is a (best-effort) "no". Success is judged by the caller.
   if (!error) return "unknown";
-  if (error.killed || error.code === "ENOENT") return "unknown";
+  if (error.killed) return "unknown";
+  // A string code is a spawn failure (ENOENT, EACCES, EPERM, UNKNOWN): the command
+  // never ran, so nothing was measured. A numeric code is net's exit status, which
+  // is the ordinary not-elevated (access denied) answer.
+  if (typeof error.code === "string") return "unknown";
   return "no";
 }
 
@@ -50,14 +54,19 @@ export type ProbeRunner = (
   ) => void,
 ) => void;
 
+/** The full path of net.exe: a bare name is resolved from the working folder first. */
+export const NET_EXE = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\net.exe`;
+
 export function probeWith(
   run: ProbeRunner,
   platform: string = process.platform,
 ): Promise<Elevation> {
-  if (platform !== "win32") return Promise.resolve("no");
+  // Elevation is a Windows concept; elsewhere the honest answer is that we did not
+  // measure anything.
+  if (platform !== "win32") return Promise.resolve("unknown");
   return new Promise((resolve) => {
     try {
-      run("net", ["session"], { timeout: 2500, windowsHide: true }, (error) => {
+      run(NET_EXE, ["session"], { timeout: 2500, windowsHide: true }, (error) => {
         // No error means the command succeeded — the only evidence of an elevated
         // token; everything else goes through the classifier.
         resolve(error ? classifyProbeError(error) : "yes");

@@ -30,13 +30,13 @@ import { BrowserWindow, app, autoUpdater, ipcMain, shell } from "electron";
 import { beginQuit, cancelQuit } from "./quitState";
 import {
   hasErrorLine,
-  isErrorLine,
   lastSection,
   logRank,
   ourLogText,
+  parseLogLine,
   pickLog,
+  reasonLine,
   squirrelLogIsOurs,
-  stripLogPrefix,
 } from "./squirrelLog";
 
 // Self-hosted Squirrel feed: the directory that holds RELEASES and the newest
@@ -158,7 +158,7 @@ function ownLogFiles(): string[] {
         // A bare Squirrel.log is what older Squirrel builds wrote next to the app;
         // version-specific ones name the action.
         if (
-          /^(?:Squirrel\.log|Squirrel-(?:CheckForUpdate|Update|Install|ProcessStart)[^.]*\.log)$/i.test(
+          /^(?:Squirrel|Squirrel-(?:CheckForUpdate|Update|Install|ProcessStart))(?:\.\d+)?\.log$/i.test(
             entry,
           )
         )
@@ -176,11 +176,14 @@ function sharedLogFiles(): string[] {
   const files: string[] = [];
   const local = process.env.LOCALAPPDATA || "";
   if (!local) return files;
-  for (const name of ["SquirrelSetup.log", "Squirrel.log"]) {
+  // Squirrel 2.x runs setup.exe from SquirrelTemp, so our install runs land in
+  // SquirrelTemp\Squirrel-Install.log — shared with every other Squirrel 2.x app.
+  // SquirrelSetup.log belongs to Squirrel 1.x apps (classic Teams) and is only opened
+  // by their own "Open Setup Log" button; reading it here would show a foreign log.
+  for (const name of ["Squirrel-Install.log", "Squirrel-Install.1.log"]) {
     const shared = path.join(local, "SquirrelTemp", name);
     try {
-      // The whole file, not its head: Squirrel appends, so our run can be at the
-      // end after kilobytes of another app's installs.
+      // The whole file: Squirrel appends, so our run can be at the end.
       const text = fs.readFileSync(shared, "utf8");
       if (squirrelLogIsOurs(text)) files.push(shared);
     } catch (_) {
@@ -246,24 +249,14 @@ function lastSquirrelError(): string | undefined {
   const file = newestLog();
   if (!file) return undefined;
   try {
-    // A file in our install root is ours by location, and its early failures may
-    // never print a Stoat path, so no section filtering there. A shared file may end
-    // with another app's section; only that case is filtered.
+    // A file in our install root is ours by location; a shared file is filtered to
+    // our runs. Then the first line of the last error entry, not a stack frame.
     const fileText = fs.readFileSync(file, "utf8");
     const text = isSharedLog(file) ? ourLogText(fileText) : fileText;
-    // The last run, split exactly where selection splits it: two different notions
-    // of "section" made the two paths disagree.
-    const sectionRaw = lastSection(text)
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const bad = sectionRaw
-      .filter(isErrorLine)
-      .map((line) => stripLogPrefix(line).replace(/^at\s+.*$/, ""))
-      .filter(Boolean);
-    if (!bad.length) return undefined;
-    const line = bad[bad.length - 1];
-    return line ? line.slice(0, 200) : undefined;
+    const line = reasonLine(text);
+    if (!line) return undefined;
+    const message = parseLogLine(line).message;
+    return message ? message.slice(0, 200) : undefined;
   } catch (_) {
     return undefined;
   }
