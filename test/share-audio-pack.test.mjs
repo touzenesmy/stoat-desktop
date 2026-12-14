@@ -74,6 +74,12 @@ is(
   ),
   "ELF",
 );
+assert.throws(
+  () => shareAudioSources("linux", "x64"),
+  /Windows-only/,
+  "non-Windows must throw",
+);
+checks += 1;
 is("both halves listed", shareAudioSources("win32", "x64"), [
   path.join("node_modules", "koffi"),
   path.join("node_modules", "@koromix", "koffi-win32-x64"),

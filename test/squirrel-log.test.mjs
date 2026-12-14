@@ -202,6 +202,18 @@ is("a routine check is last", logRank("/root/Squirrel-CheckForUpdate.log"), 2);
 // "interesting" for ever.
 const appended = `${ours}\n2026-12-14 10:00:00> Program: Starting Squirrel Updater: --install .\n2026-12-14 10:00:01> Program: Done`;
 is("last section is the newest run", /Done/.test(lastSection(appended)), true);
+// Update.exe's per-action markers must split the same way as the updater's.
+const perAction = `2026-12-14 10:00:00> Program: Starting Update
+2026-12-14 10:00:01> ERROR: could not acquire update lock
+2026-12-14 10:00:02> Program: Starting ProcessStart
+2026-12-14 10:00:03> Program: Done`;
+is("per-action markers split runs", logSections(perAction).length, 2);
+is(
+  "an old error is not the last section (per-action)",
+  isErrorLine(lastSection(perAction)),
+  false,
+);
+is("plural errors count", isErrorLine("2026-01-01> 3 errors, retrying"), true);
 is(
   "an old error is not the last section",
   isErrorLine(lastSection(appended)),

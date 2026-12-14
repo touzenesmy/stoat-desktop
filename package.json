@@ -1,7 +1,7 @@
 {
   "name": "stoat-desktop",
   "productName": "stoat-desktop",
-  "version": "1.6.63",
+  "version": "1.6.64",
   "main": ".vite/build/main.js",
   "repository": "touzenesmy/stoat-desktop",
   "scripts": {
@@ -54,7 +54,8 @@
     "prettier-plugin-organize-imports": "^4.3.0",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.54.0",
-    "vite": "^6.4.3"
+    "vite": "^6.4.3",
+    "esbuild": "^0.25.12"
   },
   "dependencies": {
     "auto-launch": "^5.0.6",

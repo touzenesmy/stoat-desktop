@@ -12,6 +12,13 @@ import path from "node:path";
 // loads koffi elsewhere, so Linux and macOS packages stay as they are.
 
 export function shareAudioSources(platform: string, arch: string): string[] {
+  // The module is Windows-only; a silent Windows target for any other platform would
+  // be a lie the caller cannot see.
+  if (platform !== "win32") {
+    throw new Error(
+      `share audio is Windows-only (asked for ${platform}/${arch})`,
+    );
+  }
   const target = `win32-${arch}`;
   return [
     path.join("node_modules", "koffi"),

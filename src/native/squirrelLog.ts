@@ -20,14 +20,18 @@ import path from "node:path";
 /** The executable name Squirrel records for this app (forge.config.ts, execName). */
 export const OUR_EXE = "stoat-desktop.exe";
 
-const START = /Starting Squirrel Updater/i;
+// Squirrel's own markers differ by action: the updater says "Starting Squirrel
+// Updater", Update.exe's per-action logs say "Starting CheckForUpdate" / "Starting
+// Update". Selection and quoting must agree on where a run begins, so one pattern.
+const START = /Starting (?:Squirrel(?: Updater)?|CheckForUpdate|Update|ProcessStart)\b/i;
 
 /** Split a log into per-run sections, keeping each section's own text. */
 export function logSections(text: string): string[] {
   if (!text) return [];
-  const parts = text
-    .split(/(?=Starting Squirrel Updater)/i)
-    .filter((p) => p.trim() !== "");
+  // Split on the same marker START matches; a literal here was a second definition
+  // of "section" that drifted from the quoting path.
+  const split = new RegExp(`(?=${START.source})`, START.flags);
+  const parts = text.split(split).filter((p) => p.trim() !== "");
   // Text before the first marker (a truncated head) is not a section of its own.
   return parts.filter((p) => START.test(p));
 }
@@ -74,7 +78,7 @@ export function pickLog<T extends LogCandidate>(candidates: T[]): T | null {
 }
 
 const ERRORISH =
-  /\b(?:error|fatal)\b|exception|failed|could not|cannot|denied|refus/i;
+  /\b(?:errors?|fatal)\b|exception|failed|could not|cannot|denied|refus/i;
 
 /** True for a line worth quoting as a failure. One rule, used by selection and quoting. */
 export function isErrorLine(line: string): boolean {

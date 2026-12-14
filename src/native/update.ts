@@ -33,6 +33,7 @@ import {
   isErrorLine,
   lastSection,
   logRank,
+  logSections,
   ourLogText,
   pickLog,
   squirrelLogIsOurs,
@@ -266,19 +267,12 @@ function lastSquirrelError(): string | undefined {
     // with another app's section; only that case is filtered.
     const fileText = fs.readFileSync(file, "utf8");
     const text = isSharedLog(file) ? ourLogText(fileText) : fileText;
-    const tail = text.slice(-12000);
-    // `stripStamp` removes the level, so judge the RAW line: "Couldn't acquire
-    // update lock" has no keyword of its own
-    const raw = tail
+    // The last run, split exactly where selection splits it: two different notions
+    // of "section" made the two paths disagree.
+    const sectionRaw = (logSections(text).pop() ?? text)
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
-    const startRaw = raw
-      .map((l) =>
-        /Starting Squirrel|Starting CheckForUpdate|Starting Update/i.test(l),
-      )
-      .lastIndexOf(true);
-    const sectionRaw = startRaw >= 0 ? raw.slice(startRaw) : raw;
     const bad = sectionRaw.filter(isErrorLine).map(stripStamp);
     if (!bad.length) return undefined;
     const line = bad[bad.length - 1].replace(/^\s+at\s+.*$/, "");

@@ -74,7 +74,10 @@ jobs:
       # The suite that guards this range (share audio, packaging, Squirrel logs,
       # startup log). Without this step a green release proves only that it builds.
       - name: Tests
-        run: npm test
+        shell: pwsh
+        run: |
+          npm test 2>&1 | Tee-Object -FilePath make.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build installer
         shell: pwsh
