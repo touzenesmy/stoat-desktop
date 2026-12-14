@@ -263,7 +263,7 @@ function lastSquirrelError(): string | undefined {
       .map((line) => stripLogPrefix(line).replace(/^at\s+.*$/, ""))
       .filter(Boolean);
     if (!bad.length) return undefined;
-    const line = bad[bad.length - 1].replace(/^\s+at\s+.*$/, "");
+    const line = bad[bad.length - 1];
     return line ? line.slice(0, 200) : undefined;
   } catch (_) {
     return undefined;

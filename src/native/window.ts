@@ -309,8 +309,9 @@ export function createMainWindow() {
                 name: source.name,
                 isFullScreen: source.id.startsWith("screen"),
                 // What the sound box means for this source. The page labels it
-                // and decides whether to submit the box value (see
-                // patch-screenshare.js); "none" makes it submit false.
+                // and decides whether to submit the box value (the page-side patch
+                // is patch-web/patch-screenshare.js in the deployment, not in this
+                // fork); "none" makes it submit false.
                 audio: audio[idx].kind,
                 image: image?.toDataURL(),
               };

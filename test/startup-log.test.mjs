@@ -75,7 +75,7 @@ is("garbage", safeServerUrl("not a url"), "unknown");
 
 // The writer must actually write: an earlier edit removed the append and only the
 // pure formatter was tested, so nothing noticed the file stopped being created.
-const { mkdtempSync, readFileSync } = await import("node:fs");
+const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const path = await import("node:path");
 const dir = mkdtempSync(path.join(tmpdir(), "stoat-startup-"));

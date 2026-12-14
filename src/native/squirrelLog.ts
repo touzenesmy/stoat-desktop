@@ -51,13 +51,17 @@ export function logSections(text: string): string[] {
   if (!text) return [];
   const sections: string[] = [];
   let current: string[] = [];
-  const hasStamps = STAMP.test(text);
+  // Whether headers carry a stamp is decided by the headers: an error message may
+  // quote an ISO timestamp, and a whole-file probe then rejected every real header.
+  const stampedHeaders = text
+    .split(/\r?\n/)
+    .some((line) => STAMP.test(line) && MARKER.test(messageOf(line)));
   for (const line of text.split(/\r?\n/)) {
-    if (startsRun(line, hasStamps) && current.length) {
+    if (startsRun(line, stampedHeaders) && current.length) {
       sections.push(current.join("\n"));
       current = [];
     }
-    if (current.length || startsRun(line, hasStamps)) current.push(line);
+    if (current.length || startsRun(line, stampedHeaders)) current.push(line);
     else if (/\S/.test(line)) {
       // text before the first marker is a truncated head, not a run
     }
@@ -113,6 +117,7 @@ export function stripLogPrefix(line: string): string {
     .replace(/^\s*\d+>\s*/, "") // Update.exe's pid stamp
     .replace(/^\[[^\]]+\]\s*/, "") // [timestamp]
     .replace(/^\d{4}-\d{2}-\d{2}[ T][\d:.,]+\s*>?\s*/, "")
+    .replace(/^\d{1,4}[/.]\d{1,2}[/.]\d{1,4}[ T][\d:.,]+\s*>?\s*/, "") // regional
     .replace(/^(?:info|warn|error|debug|fatal|verbose):?\s*/i, "")
     .replace(/^Program:\s*/i, "")
     .trim();

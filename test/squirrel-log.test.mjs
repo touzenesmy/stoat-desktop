@@ -289,6 +289,25 @@ const regional = `09/12/26 22:52:52> Program: Starting Update
 09/12/26 22:52:54> Program: Starting ProcessStart
 09/12/26 22:52:55> Program: Done`;
 is("regional stamps split runs", logSections(regional).length, 2);
-is("the error stays in its own run", isErrorLine(logSections(regional)[0]), true);
+is(
+  "the error stays in its own run",
+  isErrorLine(logSections(regional)[0]),
+  true,
+);
+
+// A regional stamp is stripped from the quoted line, not left in front of it.
+is(
+  "a regional stamp is stripped",
+  stripLogPrefix(
+    "09/12/26 22:52:53> Program: ERROR: could not acquire update lock",
+  ),
+  "ERROR: could not acquire update lock",
+);
+// A stamp quoted inside a message must not make every real header "stamped".
+const unstampedHeaders = `Program: Starting Update
+Program: ERROR: failed at 2026-08-03 22:52:52
+Program: Done`;
+is("unstamped headers still split", logSections(unstampedHeaders).length, 1);
+is("the run is not dropped", /Done/.test(lastSection(unstampedHeaders)), true);
 
 console.log(`squirrel-log: ${checks} checks OK`);
