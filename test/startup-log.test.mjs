@@ -11,10 +11,11 @@ const { outputFiles } = await build({
   platform: "node",
   target: "node20",
 });
-const { startupLine, trimLines, safeServerUrl, MAX_LINES } = await import(
-  "data:text/javascript;base64," +
-    Buffer.from(outputFiles[0].text).toString("base64")
-);
+const { appendLogLine, startupLine, trimLines, safeServerUrl, MAX_LINES } =
+  await import(
+    "data:text/javascript;base64," +
+      Buffer.from(outputFiles[0].text).toString("base64")
+  );
 
 let checks = 0;
 const is = (label, actual, expected) => {
@@ -71,5 +72,20 @@ is(
   "https://x.example",
 );
 is("garbage", safeServerUrl("not a url"), "unknown");
+
+// The writer must actually write: an earlier edit removed the append and only the
+// pure formatter was tested, so nothing noticed the file stopped being created.
+const { mkdtempSync, readFileSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const path = await import("node:path");
+const dir = mkdtempSync(path.join(tmpdir(), "stoat-startup-"));
+const log = path.join(dir, "startup.log");
+appendLogLine(log, "line one");
+appendLogLine(log, "line two");
+is(
+  "appended lines are on disk",
+  readFileSync(log, "utf8"),
+  "line one\nline two\n",
+);
 
 console.log(`startup-log: ${checks} checks OK`);

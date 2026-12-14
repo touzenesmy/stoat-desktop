@@ -13,7 +13,7 @@ import path from "node:path";
 import { app } from "electron";
 
 import { isElevated } from "./elevation";
-import { safeServerUrl, startupLine } from "./startupLogLine";
+import { appendLogLine, safeServerUrl, startupLine } from "./startupLogLine";
 import { BUILD_URL, BUILD_URL_FALLBACK } from "./window";
 import { winpidStatus } from "./winpid";
 
@@ -36,6 +36,7 @@ export async function writeStartupLog(): Promise<void> {
     // moment (the dialog invites exactly that), and any read-modify-write trim would
     // drop one of their lines. ~100 bytes per launch, so growth is not a problem;
     // trimLines stays exported for anyone who wants to shrink it by hand.
+    appendLogLine(file, line);
   } catch (_) {
     /* best effort: the app must start even when the profile is read-only */
   }

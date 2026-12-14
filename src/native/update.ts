@@ -33,7 +33,6 @@ import {
   isErrorLine,
   lastSection,
   logRank,
-  logSections,
   ourLogText,
   pickLog,
   squirrelLogIsOurs,
@@ -243,21 +242,6 @@ function isSharedLog(file: string): boolean {
   return /[\\/]SquirrelTemp[\\/]/i.test(file);
 }
 
-/** Strip both Squirrel timestamp formats from a log line. */
-function stripStamp(line: string): string {
-  return (
-    line
-      .replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d> /, "")
-      // Update.exe writes the stamp with the machine's regional separators
-      // (09/12/26, 09.12.26, …), so match the bracket, not the format
-      .replace(
-        /^\[[^\]]+\]\s*(?:info|warn|error|debug|fatal|verbose)?:?\s*/i,
-        "",
-      )
-      .trim()
-  );
-}
-
 /** The one line worth showing: the last error Update.exe wrote. */
 function lastSquirrelError(): string | undefined {
   const file = newestLog();
@@ -270,13 +254,14 @@ function lastSquirrelError(): string | undefined {
     const text = isSharedLog(file) ? ourLogText(fileText) : fileText;
     // The last run, split exactly where selection splits it: two different notions
     // of "section" made the two paths disagree.
-    const sectionRaw = (logSections(text).pop() ?? text)
+    const sectionRaw = lastSection(text)
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
     const bad = sectionRaw
       .filter(isErrorLine)
-      .map((line) => stripLogPrefix(stripStamp(line)));
+      .map((line) => stripLogPrefix(line).replace(/^at\s+.*$/, ""))
+      .filter(Boolean);
     if (!bad.length) return undefined;
     const line = bad[bad.length - 1].replace(/^\s+at\s+.*$/, "");
     return line ? line.slice(0, 200) : undefined;

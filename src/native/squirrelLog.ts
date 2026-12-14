@@ -34,7 +34,10 @@ function messageOf(line: string): string {
   return (cut >= 0 ? line.slice(cut + 2) : line).trim();
 }
 
-const STAMP = /\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/;
+// Update.exe writes the stamp with the machine's regional separators (09/12/26,
+// 09.12.26), the updater writes ISO; accept both or a whole regional log fuses.
+const STAMP =
+  /(?:\d{4}-\d{2}-\d{2}|\d{1,4}[/.]\d{1,2}[/.]\d{1,4})[ T]\d{1,2}:\d{2}(?::\d{2})?/;
 
 function startsRun(line: string, hasStamps: boolean): boolean {
   // A quoted log line inside an error message can begin with the marker verbatim;

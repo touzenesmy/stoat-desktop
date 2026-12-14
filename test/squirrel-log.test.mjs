@@ -282,4 +282,13 @@ is(
   true,
 );
 
+// Regional stamps are what Update.exe writes; a whole file must not fuse because of
+// them, even with one ISO date inside an error message.
+const regional = `09/12/26 22:52:52> Program: Starting Update
+09/12/26 22:52:53> ERROR: could not acquire update lock (2026-08-03 22:52:52)
+09/12/26 22:52:54> Program: Starting ProcessStart
+09/12/26 22:52:55> Program: Done`;
+is("regional stamps split runs", logSections(regional).length, 2);
+is("the error stays in its own run", isErrorLine(logSections(regional)[0]), true);
+
 console.log(`squirrel-log: ${checks} checks OK`);

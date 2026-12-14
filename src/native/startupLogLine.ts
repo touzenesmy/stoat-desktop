@@ -1,6 +1,13 @@
 // Pure helpers for the startup log: no Electron import, so the test can run them
 // without a shell. See startupLog.ts for what writes the file.
 
+import fs from "node:fs";
+
+/** Append one line. Append-only on purpose: two instances can start together. */
+export function appendLogLine(file: string, line: string): void {
+  fs.appendFileSync(file, `${line}\n`);
+}
+
 /** Keep the file small: about a month of launches. */
 export const MAX_LINES = 200;
 
