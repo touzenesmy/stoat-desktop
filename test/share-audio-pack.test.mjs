@@ -149,7 +149,7 @@ writeFileSync(path.join(linkDir, "real.txt"), "x");
 symlinkSync(path.join(linkDir, "real.txt"), path.join(linkDir, "alias.txt"));
 assert.throws(
   () => assertNoLinks(linkDir),
-  /symbolic link/,
+  /is a link/,
   "a link must fail the build",
 );
 checks += 1;

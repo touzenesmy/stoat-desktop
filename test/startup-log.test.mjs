@@ -30,7 +30,7 @@ const line = startupLine({
   osRelease: "10.0.19045",
   buildUrl: "https://example.test/app",
   koffi: "ok",
-  elevated: false,
+  elevated: "no",
 });
 
 is(

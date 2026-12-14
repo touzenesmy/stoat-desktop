@@ -72,11 +72,24 @@ export function assertNoLinks(dir: string): void {
     recursive: true,
     withFileTypes: true,
   })) {
-    if (!entry.isSymbolicLink()) continue;
     const where =
       (entry as unknown as { parentPath?: string }).parentPath ?? dir;
+    const full = path.join(where, entry.name);
+    // isSymbolicLink() is not enough on Windows: a junction is a reparse point that
+    // Dirent may report as a directory. readlink succeeding is the positive test for
+    // any link kind, so it decides.
+    let links = entry.isSymbolicLink();
+    if (!links) {
+      try {
+        fs.readlinkSync(full);
+        links = true;
+      } catch (_) {
+        /* not a link */
+      }
+    }
+    if (!links) continue;
     throw new Error(
-      `${path.join(where, entry.name)} is a symbolic link: the package would ship a link ` +
+      `${full} is a link (symlink or junction): the package would ship a link ` +
         `instead of a file. Copy from a link-free tree or extend the hook.`,
     );
   }

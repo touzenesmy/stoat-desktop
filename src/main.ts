@@ -109,7 +109,7 @@ if (acquiredLock) {
     // update dies with -1) and is invisible to Quit from another session. Say so
     // once, and let the user leave without fighting it.
     void isElevated().then((elevated) => {
-      if (!elevated) return;
+      if (elevated !== "yes") return;
       void dialog
         .showMessageBox({
           type: "warning",

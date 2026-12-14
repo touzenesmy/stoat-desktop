@@ -8,35 +8,41 @@
 //
 // `net session` succeeds only for an elevated token and fails with "access
 // denied" otherwise. It is a child process, so it runs asynchronously: the window
-// is already on screen by then and must not stall behind a probe that can take up
-// to the timeout on a machine where net.exe is scanned or slow.
+// is already on screen and must not stall behind a probe that can take seconds on
+// a machine where net.exe is scanned. When the probe is killed by its timeout the
+// answer is "unknown", never "no": the startup log must not claim something it
+// did not measure.
 
 import { execFile } from "node:child_process";
 
-let cached: Promise<boolean> | undefined;
+export type Elevation = "yes" | "no" | "unknown";
 
-export function isElevated(): Promise<boolean> {
+let cached: Promise<Elevation> | undefined;
+
+export function isElevated(): Promise<Elevation> {
   cached ??= probe();
   return cached;
 }
 
-function probe(): Promise<boolean> {
-  if (process.platform !== "win32") return Promise.resolve(false);
+function probe(): Promise<Elevation> {
+  if (process.platform !== "win32") return Promise.resolve("no");
   return new Promise((resolve) => {
     try {
       execFile(
         "net",
         ["session"],
-        { timeout: 5000, windowsHide: true },
+        { timeout: 2500, windowsHide: true },
         (error) => {
-          // "net session" also fails when the Server (LanmanServer) service is
-          // stopped, so an elevated process can read as not-elevated. The dialog is
-          // a warning, not a gate: a false negative costs the warning, never the app.
-          resolve(!error);
+          if (!error) return resolve("yes");
+          // Killed at the timeout: unknown. "net session" also fails when the
+          // Server (LanmanServer) service is stopped, so a plain failure is a
+          // best-effort "no"; the dialog is a warning, not a gate.
+          if ((error as { killed?: boolean }).killed) return resolve("unknown");
+          return resolve("no");
         },
       );
     } catch {
-      resolve(false);
+      resolve("unknown");
     }
   });
 }

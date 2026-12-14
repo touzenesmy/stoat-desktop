@@ -147,7 +147,9 @@ function ownLogFiles(): string[] {
       for (const entry of fs.readdirSync(root)) {
         // Shortcut/ProcessStart logs are routine and would show an ordinary
         // line as the reason a restart failed
-        if (/^Squirrel-(CheckForUpdate|Update|Install)[^.]*\.log$/i.test(entry))
+        // A bare Squirrel.log is what older Squirrel builds wrote next to the app;
+        // version-specific ones name the action.
+        if (/^(?:Squirrel\.log|Squirrel-(?:CheckForUpdate|Update|Install)[^.]*\.log)$/i.test(entry))
           files.push(path.join(root, entry));
       }
     } catch (_) {
@@ -194,8 +196,33 @@ function newestOf(files: string[]): string | null {
  * of our runs. Never ranked by mtime across both: another app writing to the
  * shared file later would otherwise make it "the newest" and be quoted or shown.
  */
+/** Update/Install logs explain a failed restart; a routine check must not win. */
+function logRank(file: string): number {
+  const name = path.basename(file).toLowerCase();
+  if (name.includes("-update") || name.includes("-install")) return 0;
+  if (name === "squirrel.log") return 1;
+  return 2; // Squirrel-CheckForUpdate.log — runs every 15 min, rarely the reason
+}
+
 function newestLog(): string | null {
-  return newestOf(ownLogFiles()) ?? newestOf(sharedLogFiles());
+  const own = ownLogFiles();
+  if (own.length) {
+    // Rank by what the file is about first, then by time: after a failed restart the
+    // next scheduled update check writes a newer, healthy CheckForUpdate log, and
+    // quoting that hides the real error in Squirrel-Update.log.
+    return own
+      .map((file) => {
+        let mtime = 0;
+        try {
+          mtime = fs.statSync(file).mtimeMs;
+        } catch (_) {
+          /* ignore */
+        }
+        return { file, rank: logRank(file), mtime };
+      })
+      .sort((a, b) => a.rank - b.rank || b.mtime - a.mtime)[0].file;
+  }
+  return newestOf(sharedLogFiles());
 }
 
 function isSharedLog(file: string): boolean {

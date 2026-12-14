@@ -12,7 +12,7 @@ export function startupLine(info: {
   osRelease: string;
   buildUrl: string;
   koffi: string;
-  elevated: boolean;
+  elevated: "yes" | "no" | "unknown";
 }): string {
   return [
     info.at,
@@ -21,7 +21,7 @@ export function startupLine(info: {
     `os=${info.osRelease}`,
     `server=${info.buildUrl}`,
     `koffi=${info.koffi}`,
-    `elevated=${info.elevated ? "yes" : "no"}`,
+    `elevated=${info.elevated}`,
   ].join(" ");
 }
 
