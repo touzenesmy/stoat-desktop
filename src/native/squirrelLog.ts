@@ -6,11 +6,12 @@
 // Stoat user, or quoting its last error as the reason a Stoat update failed, is
 // how a Teams install log ended up in a Stoat support report.
 //
-// Squirrel's first line of each run names the app:
-//   Program: Starting Squirrel Updater: --install . --exeName=<app>.exe ...
-// A log is ours per SECTION, not per file: a shared file can hold a Teams run and
-// then ours, or the reverse. Everything that quotes the file goes through
-// ourLogText(), so the last section considered is always one of ours.
+// Squirrel's Setup.exe writes only "--install ." — it never passes --exeName;
+// Update.exe does. So the install path a run prints is the primary rule, and
+// --exeName is checked when it is there. A log is ours per SECTION, not per file:
+// a shared file can hold a Teams run and then ours, or the reverse. Everything
+// that quotes the file goes through ourLogText(), so the last section considered
+// is always one of ours.
 //
 // Kept free of Electron imports so test/squirrel-log.test.mjs can run it.
 
@@ -31,8 +32,9 @@ function isOurSection(section: string): boolean {
   // Quoted and unquoted forms both occur: --exeName=x.exe and --exeName="x.exe".
   const named = section.match(/--exeName="?([^\s"]+)"?/i);
   if (named) return named[1].toLowerCase() === OUR_EXE;
-  // Older Squirrel logs omit --exeName; fall back to the install path they print
-  // (%LOCALAPPDATA%\Stoat\app-1.6.x\...), never to a bare mention of the name.
+  // No --exeName in this run (every Setup.exe run, and older Squirrel): the key
+  // is the install path it prints (%LOCALAPPDATA%\Stoat\app-1.6.x\...), never a
+  // bare mention of the name.
   return /[\\/]Stoat\b/i.test(section);
 }
 

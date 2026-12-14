@@ -29,7 +29,7 @@ const { outputFiles } = await build({
   target: "node20",
   external: ["node:fs", "node:path"],
 });
-const { copyShareAudio, shareAudioSources } = await import(
+const { assertNoLinks, copyShareAudio, shareAudioSources } = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].text).toString("base64")
 );
@@ -139,5 +139,23 @@ is(
   ),
   '{"version":"3.5.0"}',
 );
+
+// A shipped link resolves to the build machine's path, so any link in the copied
+// tree must fail the build. Tested on the guard itself: Node 20 dereferences nested
+// links in cpSync and Node 22 can leave them, so an end-to-end fixture would pass
+// on one runtime and fail on the other for reasons unrelated to our code.
+const linkDir = mkdtempSync(path.join(tmpdir(), "stoat-pack-links-"));
+writeFileSync(path.join(linkDir, "real.txt"), "x");
+symlinkSync(path.join(linkDir, "real.txt"), path.join(linkDir, "alias.txt"));
+assert.throws(
+  () => assertNoLinks(linkDir),
+  /symbolic link/,
+  "a link must fail the build",
+);
+checks += 1;
+const cleanDir = mkdtempSync(path.join(tmpdir(), "stoat-pack-clean-"));
+writeFileSync(path.join(cleanDir, "real.txt"), "x");
+assert.doesNotThrow(() => assertNoLinks(cleanDir), "a clean tree passes");
+checks += 1;
 
 console.log(`share-audio-pack: ${checks} checks OK`);

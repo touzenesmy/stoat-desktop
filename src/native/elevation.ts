@@ -6,28 +6,37 @@
 // a player's machine on 2026-12-13: an elevated `app-1.6.0` blocked every install
 // until it was killed from an Administrator shell.
 //
-// `net session` succeeds only for an elevated token, fails with "access denied"
-// otherwise. One short-lived process at startup, Windows only.
+// `net session` succeeds only for an elevated token and fails with "access
+// denied" otherwise. It is a child process, so it runs asynchronously: the window
+// is already on screen by then and must not stall behind a probe that can take up
+// to the timeout on a machine where net.exe is scanned or slow.
 
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 
-// Cached: the answer cannot change during a run, and the probe spawns a process.
-let cached: boolean | undefined;
+let cached: Promise<boolean> | undefined;
 
-export function isElevated(): boolean {
-  if (cached === undefined) cached = probe();
+export function isElevated(): Promise<boolean> {
+  cached ??= probe();
   return cached;
 }
 
-function probe(): boolean {
-  if (process.platform !== "win32") return false;
-  try {
-    execFileSync("net", ["session"], { stdio: "ignore", timeout: 5000, windowsHide: true });
-    return true;
-  } catch {
-    // "net session" also fails when the Server (LanmanServer) service is stopped,
-    // so an elevated process can read as not-elevated. The dialog is a warning, not
-    // a gate: a false negative costs the warning, never the app.
-    return false;
-  }
+function probe(): Promise<boolean> {
+  if (process.platform !== "win32") return Promise.resolve(false);
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        "net",
+        ["session"],
+        { timeout: 5000, windowsHide: true },
+        (error) => {
+          // "net session" also fails when the Server (LanmanServer) service is
+          // stopped, so an elevated process can read as not-elevated. The dialog is
+          // a warning, not a gate: a false negative costs the warning, never the app.
+          resolve(!error);
+        },
+      );
+    } catch {
+      resolve(false);
+    }
+  });
 }

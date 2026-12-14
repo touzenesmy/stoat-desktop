@@ -138,7 +138,8 @@ function installRoot(): string | null {
  * root. Older Squirrel builds wrote `Squirrel.log` next to the app or in
  * SquirrelTemp, so those are kept as fallbacks.
  */
-function logFiles(): string[] {
+/** Logs this app owns by location: Update.exe's own files in the install root. */
+function ownLogFiles(): string[] {
   const files: string[] = [];
   const root = installRoot();
   if (root) {
@@ -153,28 +154,31 @@ function logFiles(): string[] {
       /* best effort */
     }
   }
+  return files;
+}
+
+/** Logs in the shared SquirrelTemp folder, kept only when one of the runs is ours. */
+function sharedLogFiles(): string[] {
+  const files: string[] = [];
   const local = process.env.LOCALAPPDATA || "";
-  if (local) {
-    // The bootstrapper (setup.exe) writes SquirrelSetup.log; older Squirrel apps
-    // — Microsoft Teams among them — write Squirrel.log in the same folder. Both
-    // are shared by name, so each is only used when its own header names us.
-    for (const name of ["SquirrelSetup.log", "Squirrel.log"]) {
-      const shared = path.join(local, "SquirrelTemp", name);
-      try {
-        if (squirrelLogIsOurs(fs.readFileSync(shared, "utf8").slice(0, 60000))) {
-          files.push(shared);
-        }
-      } catch (_) {
-        /* absent or unreadable: nothing to add */
-      }
+  if (!local) return files;
+  for (const name of ["SquirrelSetup.log", "Squirrel.log"]) {
+    const shared = path.join(local, "SquirrelTemp", name);
+    try {
+      // The whole file, not its head: Squirrel appends, so our run can be at the
+      // end after kilobytes of another app's installs.
+      const text = fs.readFileSync(shared, "utf8");
+      if (squirrelLogIsOurs(text)) files.push(shared);
+    } catch (_) {
+      /* absent or unreadable: nothing to add */
     }
   }
   return files;
 }
 
-function newestLog(): string | null {
+function newestOf(files: string[]): string | null {
   let best: { file: string; mtime: number } | null = null;
-  for (const file of logFiles()) {
+  for (const file of files) {
     try {
       const st = fs.statSync(file);
       if (!best || st.mtimeMs > best.mtime) best = { file, mtime: st.mtimeMs };
@@ -183,6 +187,19 @@ function newestLog(): string | null {
     }
   }
   return best?.file ?? null;
+}
+
+/**
+ * Our own per-app log when there is one, otherwise a shared log that contains one
+ * of our runs. Never ranked by mtime across both: another app writing to the
+ * shared file later would otherwise make it "the newest" and be quoted or shown.
+ */
+function newestLog(): string | null {
+  return newestOf(ownLogFiles()) ?? newestOf(sharedLogFiles());
+}
+
+function isSharedLog(file: string): boolean {
+  return /[\\/]SquirrelTemp[\\/]/i.test(file);
 }
 
 /** Strip both Squirrel timestamp formats from a log line. */
@@ -413,6 +430,18 @@ function reconcileLastAttempt(): void {
 export function openUpdateLog(): void {
   const file = newestLog();
   if (file) {
+    // A shared file can hold another app's runs; show our runs only, from a copy
+    // in our own folder, rather than the raw file.
+    if (isSharedLog(file)) {
+      try {
+        const copy = path.join(app.getPath("userData"), "squirrel-last.log");
+        fs.writeFileSync(copy, ourLogText(fs.readFileSync(file, "utf8")));
+        void shell.openPath(copy);
+        return;
+      } catch (_) {
+        /* fall through and open the raw file rather than nothing */
+      }
+    }
     void shell.openPath(file);
     return;
   }

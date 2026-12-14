@@ -113,4 +113,27 @@ is(
   2,
 );
 
+// Squirrel appends: our run can sit at the end after a lot of another app's text.
+const longForeign = Array.from(
+  { length: 900 },
+  (_, i) =>
+    `2025-04-11 15:25:0${i % 10}> filler line ${i} for another installer`,
+).join("\n");
+is(
+  "our run at the end of a long shared file",
+  squirrelLogIsOurs(`${longForeign}\n${ours}`),
+  true,
+);
+is("only foreign text", squirrelLogIsOurs(longForeign), false);
+
+// The real Setup.exe header carries no --exeName, so the path rule must carry it.
+const setupHeader = `2026-12-13 09:00:00> Program: Starting Squirrel Updater: --install .
+2026-12-13 09:00:00> Program: Starting install, writing to C:\\Users\\me\\AppData\\Local\\SquirrelTemp
+2026-12-13 09:00:00> Program: About to install to: C:\\Users\\me\\AppData\\Local\\Stoat`;
+is(
+  "setup header without --exeName is ours",
+  squirrelLogIsOurs(setupHeader),
+  true,
+);
+
 console.log(`squirrel-log: ${checks} checks OK`);

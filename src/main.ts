@@ -108,7 +108,8 @@ if (acquiredLock) {
     // An elevated Stoat cannot be replaced by Squirrel (the next install or
     // update dies with -1) and is invisible to Quit from another session. Say so
     // once, and let the user leave without fighting it.
-    if (isElevated()) {
+    void isElevated().then((elevated) => {
+      if (!elevated) return;
       void dialog
         .showMessageBox({
           type: "warning",
@@ -126,7 +127,7 @@ if (acquiredLock) {
         .then(({ response }) => {
           if (response === 0) app.quit();
         });
-    }
+    });
 
     // save first launch state
     if (config.firstLaunch) {

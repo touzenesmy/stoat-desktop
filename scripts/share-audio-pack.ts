@@ -50,12 +50,34 @@ export function copyShareAudio(
     );
   }
   for (const source of sources) {
-    fs.cpSync(path.join(root, source), path.join(buildPath, source), {
+    const into = path.join(buildPath, source);
+    fs.cpSync(path.join(root, source), into, {
       recursive: true,
       // With pnpm, node_modules entries are links into the store; copying the link
       // would ship a package that cannot load. npm's flat tree hides this, and the
       // existence/version checks above read through the link and pass either way.
       dereference: true,
     });
+    // dereference behaves differently across Node versions for links INSIDE the
+    // package (Node 22 can leave them, and rewrite them to absolute build-machine
+    // paths). koffi 3.5.0 has none, but a future version could, and the result
+    // would be a dangling reference shipped silently.
+    assertNoLinks(into);
+  }
+}
+
+/** Throw if the copied tree contains any symbolic link. */
+export function assertNoLinks(dir: string): void {
+  for (const entry of fs.readdirSync(dir, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (!entry.isSymbolicLink()) continue;
+    const where =
+      (entry as unknown as { parentPath?: string }).parentPath ?? dir;
+    throw new Error(
+      `${path.join(where, entry.name)} is a symbolic link: the package would ship a link ` +
+        `instead of a file. Copy from a link-free tree or extend the hook.`,
+    );
   }
 }

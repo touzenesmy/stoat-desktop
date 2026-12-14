@@ -18,8 +18,8 @@ import { BUILD_URL } from "./window";
 import { safeServerUrl, startupLine, trimLines } from "./startupLogLine";
 import { winpidStatus } from "./winpid";
 
-/** Append this launch to `startup.log`; never throws. */
-export function writeStartupLog(): void {
+/** Append this launch to `startup.log`; never throws, never blocks the window. */
+export async function writeStartupLog(): Promise<void> {
   try {
     const file = path.join(app.getPath("userData"), "startup.log");
     const line = startupLine({
@@ -30,7 +30,7 @@ export function writeStartupLog(): void {
       osRelease: `${process.getSystemVersion?.() ?? ""}`,
       buildUrl: safeServerUrl(BUILD_URL.toString()),
       koffi: winpidStatus(),
-      elevated: isElevated(),
+      elevated: await isElevated(),
     });
     let existing = "";
     try {
