@@ -1,7 +1,7 @@
 {
   "name": "stoat-desktop",
   "productName": "stoat-desktop",
-  "version": "1.6.76",
+  "version": "1.6.77",
   "main": ".vite/build/main.js",
   "repository": "touzenesmy/stoat-desktop",
   "scripts": {
@@ -18,7 +18,8 @@
     "run:nix": "/usr/bin/env electron-nix .",
     "test:share-audio": "node test/share-audio.test.mjs && node test/share-audio-pack.test.mjs",
     "test:squirrel-log": "node test/squirrel-log.test.mjs && node test/startup-log.test.mjs",
-    "test": "npm run test:share-audio --silent && npm run test:squirrel-log --silent && node test/elevation.test.mjs"
+    "test": "npm run test:share-audio --silent && npm run test:squirrel-log --silent && node test/elevation.test.mjs",
+    "test:voicekeys": "node --test \"src/**/*.test.ts\""
   },
   "keywords": [],
   "author": {
@@ -60,10 +61,12 @@
   "dependencies": {
     "auto-launch": "^5.0.6",
     "bufferutil": "^4.0.9",
+    "dbus-native": "^0.16.3",
     "discord-rpc": "^4.0.1",
     "electron-squirrel-startup": "^1.0.1",
     "electron-store": "^10.1.0",
     "koffi": "3.5.0",
+    "uiohook-napi": "1.5.5",
     "update-electron-app": "^3.1.1",
     "utf-8-validate": "^6.0.5"
   },

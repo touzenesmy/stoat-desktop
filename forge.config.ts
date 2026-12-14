@@ -120,7 +120,10 @@ const config: ForgeConfig = {
     //   ...globSync(ASSET_DIR + "/**/*"),
     // ],
   },
-  rebuildConfig: {},
+  rebuildConfig: {
+    // N-API prebuilds work on any Electron, and building it needs X11/MSVC toolchains
+    ignoreModules: ["uiohook-napi"],
+  },
   makers,
   hooks: {
     // The vite plugin packages only .vite: node_modules never reaches the app,
@@ -131,6 +134,31 @@ const config: ForgeConfig = {
       if (platform === "win32") {
         copyShareAudio(buildPath, platform, arch);
       }
+      // uiohook-napi (global voice keys) on every platform, with only the
+      // prebuilt binary for this target (upstream #358)
+      const uiohook = path.join(buildPath, "node_modules/uiohook-napi");
+      for (const file of ["dist", "package.json", "LICENSE"]) {
+        fs.cpSync(
+          path.join("node_modules/uiohook-napi", file),
+          path.join(uiohook, file),
+          { recursive: true },
+        );
+      }
+      const arches = arch === "universal" ? ["x64", "arm64"] : [arch];
+      for (const a of arches) {
+        const prebuild = `node_modules/uiohook-napi/prebuilds/${platform}-${a}`;
+        // no build for this target, the app falls back to globalShortcut
+        if (!fs.existsSync(prebuild)) continue;
+        fs.cpSync(prebuild, path.join(uiohook, `prebuilds/${platform}-${a}`), {
+          recursive: true,
+        });
+      }
+      // it loads the prebuild through node-gyp-build
+      fs.cpSync(
+        "node_modules/node-gyp-build",
+        path.join(buildPath, "node_modules/node-gyp-build"),
+        { recursive: true },
+      );
       // Copy the node-pipewire dist to the app on linux
       if (platform === "linux") {
         // Copy only the files we need to run the code, which is dist, LICENSE, and package.json

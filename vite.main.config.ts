@@ -32,9 +32,10 @@ export default defineConfig({
   plugins: [copyBadges()],
   build: {
     rollupOptions: {
-      // koffi is a prebuilt native FFI module (HWND -> pid for share audio); it
-      // must be required at runtime from node_modules, never bundled.
-      external: ["node-pipewire", "koffi"],
+      // koffi is a prebuilt native FFI module (HWND -> pid for share audio) and
+      // uiohook-napi is the global voice-key hook; both must be required at runtime
+      // from node_modules, never bundled.
+      external: ["node-pipewire", "koffi", "uiohook-napi"],
     },
   },
 });

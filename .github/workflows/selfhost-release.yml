@@ -78,6 +78,9 @@ jobs:
         run: |
           npm test 2>&1 | Tee-Object -FilePath make.log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # upstream's voice-key tests (Node 22 runs the .ts files directly)
+          npm run test:voicekeys 2>&1 | Tee-Object -FilePath make.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build installer
         shell: pwsh

@@ -25,6 +25,7 @@ import {
   whenInstallSettles,
 } from "./native/update";
 import { destroyVirtualMic, initVirtualMic } from "./native/virtualMic";
+import { destroyVoiceKeys } from "./native/voiceKeys";
 import {
   BUILD_URL,
   createMainWindow,
@@ -283,7 +284,12 @@ if (acquiredLock) {
   app.on("will-quit", (e) => {
     if (readyToQuit) return;
     e.preventDefault();
-    destroyVirtualMic().finally(() => {
+    // a stuck cleanup shouldn't stop the app quitting
+    const giveUp = new Promise((resolve) => setTimeout(resolve, 3000).unref());
+    Promise.race([
+      Promise.allSettled([destroyVirtualMic(), destroyVoiceKeys()]),
+      giveUp,
+    ]).finally(() => {
       readyToQuit = true;
       app.quit();
     });
