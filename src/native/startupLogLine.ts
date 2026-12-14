@@ -13,6 +13,7 @@ export function startupLine(info: {
   buildUrl: string;
   koffi: string;
   elevated: "yes" | "no" | "unknown";
+  serverFallback: boolean;
 }): string {
   return [
     info.at,
@@ -22,6 +23,7 @@ export function startupLine(info: {
     `server=${info.buildUrl}`,
     `koffi=${info.koffi}`,
     `elevated=${info.elevated}`,
+    `serverFallback=${info.serverFallback ? "yes" : "no"}`,
   ].join(" ");
 }
 

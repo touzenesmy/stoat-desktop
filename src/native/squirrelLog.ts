@@ -45,6 +45,40 @@ export function squirrelLogIsOurs(text: string): boolean {
   return logSections(text).some(isOurSection);
 }
 
+export interface LogCandidate {
+  file: string;
+  /** 0 = explains a failed install/relaunch, 2 = routine check. */
+  rank: number;
+  mtime: number;
+  /** The file contains an error-ish line. A healthy log is the wrong thing to quote. */
+  hasError: boolean;
+}
+
+/**
+ * Pick the log worth quoting: most explanatory kind first, then one that actually
+ * contains an error, then the newest. Squirrel writes a ProcessStart log on every
+ * relaunch, so ranking by time alone quotes a healthy file after a failed update.
+ */
+export function pickLog<T extends LogCandidate>(candidates: T[]): T | null {
+  if (!candidates.length) return null;
+  return candidates
+    .slice()
+    .sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        Number(b.hasError) - Number(a.hasError) ||
+        b.mtime - a.mtime,
+    )[0];
+}
+
+const ERRORISH =
+  /\b(?:error|fatal)\b|exception|failed|could not|cannot|denied|refus/i;
+
+/** True when the text holds a line worth quoting as a failure. */
+export function hasErrorLine(text: string): boolean {
+  return text.split(/\r?\n/).some((line) => ERRORISH.test(line));
+}
+
 /** Only our runs, concatenated — what the shell may quote or show. */
 export function ourLogText(text: string): string {
   return logSections(text).filter(isOurSection).join("");

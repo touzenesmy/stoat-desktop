@@ -31,12 +31,13 @@ const line = startupLine({
   buildUrl: "https://example.test/app",
   koffi: "ok",
   elevated: "no",
+  serverFallback: false,
 });
 
 is(
   "one line, versions and state only",
   line,
-  "2026-12-13T20:00:00.000Z v1.6.57 win32/x64 os=10.0.19045 server=https://example.test/app koffi=ok elevated=no",
+  "2026-12-13T20:00:00.000Z v1.6.57 win32/x64 os=10.0.19045 server=https://example.test/app koffi=ok elevated=no serverFallback=no",
 );
 is(
   "no user data in the line",

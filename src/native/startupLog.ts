@@ -15,7 +15,7 @@ import { app } from "electron";
 
 import { isElevated } from "./elevation";
 import { safeServerUrl, startupLine, trimLines } from "./startupLogLine";
-import { BUILD_URL } from "./window";
+import { BUILD_URL, BUILD_URL_FALLBACK } from "./window";
 import { winpidStatus } from "./winpid";
 
 /** Append this launch to `startup.log`; never throws, never blocks the window. */
@@ -31,14 +31,19 @@ export async function writeStartupLog(): Promise<void> {
       buildUrl: safeServerUrl(BUILD_URL.toString()),
       koffi: winpidStatus(),
       elevated: await isElevated(),
+      serverFallback: BUILD_URL_FALLBACK,
     });
-    let existing = "";
+    // Append, do not read-modify-write: an elevated instance and a normal one can
+    // start at the same moment (the dialog invites exactly that), and the rewrite
+    // would drop one line. Trim rarely, when the file has grown.
+    fs.appendFileSync(file, `${line}\n`);
     try {
-      existing = fs.readFileSync(file, "utf8");
+      if (fs.statSync(file).size > 64 * 1024) {
+        fs.writeFileSync(file, trimLines(fs.readFileSync(file, "utf8")));
+      }
     } catch (_) {
-      /* first launch */
+      /* trimming is housekeeping */
     }
-    fs.writeFileSync(file, trimLines(`${existing}${line}\n`));
   } catch (_) {
     /* best effort: the app must start even when the profile is read-only */
   }

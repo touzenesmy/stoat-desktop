@@ -28,7 +28,12 @@ import path from "node:path";
 import { BrowserWindow, app, autoUpdater, ipcMain, shell } from "electron";
 
 import { beginQuit, cancelQuit } from "./quitState";
-import { ourLogText, squirrelLogIsOurs } from "./squirrelLog";
+import {
+  hasErrorLine,
+  ourLogText,
+  pickLog,
+  squirrelLogIsOurs,
+} from "./squirrelLog";
 
 // Self-hosted Squirrel feed: the directory that holds RELEASES and the newest
 // .nupkg (published from the same build that produced this app).
@@ -145,8 +150,8 @@ function ownLogFiles(): string[] {
   if (root) {
     try {
       for (const entry of fs.readdirSync(root)) {
-        // Shortcut/ProcessStart logs are routine and would show an ordinary
-        // line as the reason a restart failed
+        // ProcessStart is collected too: when the relaunch is what failed, its log
+        // is the only place the reason exists (logRank below ranks it with Update)
         // A bare Squirrel.log is what older Squirrel builds wrote next to the app;
         // version-specific ones name the action.
         if (
@@ -218,20 +223,26 @@ function logRank(file: string): number {
 function newestLog(): string | null {
   const own = ownLogFiles();
   if (own.length) {
-    // Rank by what the file is about first, then by time: after a failed restart the
-    // next scheduled update check writes a newer, healthy CheckForUpdate log, and
-    // quoting that hides the real error in Squirrel-Update.log.
-    return own
-      .map((file) => {
+    // Rank by what the file is about, then prefer one that holds an error, then
+    // newest: Squirrel writes a healthy Squirrel-ProcessStart.log on every relaunch,
+    // and a scheduled check writes a healthy CheckForUpdate log, so time alone picks
+    // a file with nothing to say.
+    const chosen = pickLog(
+      own.map((file) => {
         let mtime = 0;
+        let hasError = false;
         try {
-          mtime = fs.statSync(file).mtimeMs;
+          const st = fs.statSync(file);
+          mtime = st.mtimeMs;
+          const text = fs.readFileSync(file, "utf8");
+          hasError = hasErrorLine(isSharedLog(file) ? ourLogText(text) : text);
         } catch (_) {
-          /* ignore */
+          /* unreadable: not a candidate for an error */
         }
-        return { file, rank: logRank(file), mtime };
-      })
-      .sort((a, b) => a.rank - b.rank || b.mtime - a.mtime)[0].file;
+        return { file, rank: logRank(file), mtime, hasError };
+      }),
+    );
+    if (chosen) return chosen.file;
   }
   return newestOf(sharedLogFiles());
 }

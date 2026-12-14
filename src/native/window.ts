@@ -29,6 +29,9 @@ import { pidOfWindow } from "./winpid";
 export let mainWindow: BrowserWindow;
 
 // currently in-use build
+/** True when --force-server was given but unusable; the startup log records it. */
+export let BUILD_URL_FALLBACK = false;
+
 function buildUrl(): URL {
   const fallback = "https://discord.boukouro.com/app";
   const raw = app.commandLine.hasSwitch("force-server")
@@ -38,7 +41,9 @@ function buildUrl(): URL {
     return new URL(raw);
   } catch {
     // A malformed switch must not stop the app before the startup log can record
-    // anything: fall back to the default server instead of throwing at module load.
+    // anything: fall back to the default server instead of throwing at module load,
+    // and remember that it happened so the log does not read like a clean launch.
+    BUILD_URL_FALLBACK = raw !== fallback;
     return new URL(fallback);
   }
 }

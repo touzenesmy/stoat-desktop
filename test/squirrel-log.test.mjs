@@ -17,7 +17,14 @@ const { outputFiles } = await build({
   platform: "node",
   target: "node20",
 });
-const { OUR_EXE, logSections, ourLogText, squirrelLogIsOurs } = await import(
+const {
+  OUR_EXE,
+  hasErrorLine,
+  logSections,
+  ourLogText,
+  pickLog,
+  squirrelLogIsOurs,
+} = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].text).toString("base64")
 );
@@ -134,6 +141,44 @@ is(
   "setup header without --exeName is ours",
   squirrelLogIsOurs(setupHeader),
   true,
+);
+
+// Selection: a healthy log must never outrank one that explains the failure.
+const healthy = (file, rank, mtime) => ({ file, rank, mtime, hasError: false });
+const broken = (file, rank, mtime) => ({ file, rank, mtime, hasError: true });
+
+is(
+  "an older error outranks a newer healthy ProcessStart log",
+  pickLog([
+    healthy("/root/Squirrel-ProcessStart.log", 0, 2000),
+    broken("/root/Squirrel-Update.log", 0, 1000),
+  ]).file,
+  "/root/Squirrel-Update.log",
+);
+is(
+  "kind beats error: a routine check with an error loses to an install log",
+  pickLog([
+    broken("/root/Squirrel-CheckForUpdate.log", 2, 2000),
+    healthy("/root/Squirrel-Install.log", 0, 1000),
+  ]).file,
+  "/root/Squirrel-Install.log",
+);
+is(
+  "newest wins when both are healthy and of the same kind",
+  pickLog([healthy("/a.log", 0, 1000), healthy("/b.log", 0, 2000)]).file,
+  "/b.log",
+);
+is("no candidates", pickLog([]), null);
+
+is(
+  "an error line is recognised",
+  hasErrorLine("2026-01-01> ERROR: could not install"),
+  true,
+);
+is(
+  "routine lines are not errors",
+  hasErrorLine("2026-01-01> Program: Starting Squirrel Updater"),
+  false,
 );
 
 console.log(`squirrel-log: ${checks} checks OK`);
