@@ -22,18 +22,39 @@ export const OUR_EXE = "stoat-desktop.exe";
 
 // Squirrel's own markers differ by action: the updater says "Starting Squirrel
 // Updater", Update.exe's per-action logs say "Starting CheckForUpdate" / "Starting
-// Update". Selection and quoting must agree on where a run begins, so one pattern.
-const START = /Starting (?:Squirrel(?: Updater)?|CheckForUpdate|Update|ProcessStart)\b/i;
+// Update" / "Starting ProcessStart". A run begins when the marker is the START of a
+// log message — after the timestamp/pid prefix — never where the phrase merely
+// appears inside one, or prose in a log line would split a run in half.
+const MARKER =
+  /^(?:Program:\s*)?Starting (?:Squirrel(?: Updater)?|CheckForUpdate|Update|ProcessStart)\b/i;
+
+/** The message part of a Squirrel log line: everything after the last "> ". */
+function messageOf(line: string): string {
+  const cut = line.lastIndexOf("> ");
+  return (cut >= 0 ? line.slice(cut + 2) : line).trim();
+}
+
+function startsRun(line: string): boolean {
+  return MARKER.test(messageOf(line));
+}
 
 /** Split a log into per-run sections, keeping each section's own text. */
 export function logSections(text: string): string[] {
   if (!text) return [];
-  // Split on the same marker START matches; a literal here was a second definition
-  // of "section" that drifted from the quoting path.
-  const split = new RegExp(`(?=${START.source})`, START.flags);
-  const parts = text.split(split).filter((p) => p.trim() !== "");
-  // Text before the first marker (a truncated head) is not a section of its own.
-  return parts.filter((p) => START.test(p));
+  const sections: string[] = [];
+  let current: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (startsRun(line) && current.length) {
+      sections.push(current.join("\n"));
+      current = [];
+    }
+    if (current.length || startsRun(line)) current.push(line);
+    else if (/\S/.test(line)) {
+      // text before the first marker is a truncated head, not a run
+    }
+  }
+  if (current.length) sections.push(current.join("\n"));
+  return sections;
 }
 
 function isOurSection(section: string): boolean {

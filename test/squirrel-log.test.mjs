@@ -214,6 +214,20 @@ is(
   false,
 );
 is("plural errors count", isErrorLine("2026-01-01> 3 errors, retrying"), true);
+// A marker phrase inside prose must not split a run: the boundary is a message that
+// BEGINS with it.
+const prose = `2026-12-14 10:00:00> Program: Starting Update
+2026-12-14 10:00:01> ERROR: could not acquire update lock
+2026-12-14 10:00:02> Program: the next Update needs Starting Update check`;
+is("a mid-line marker is not a boundary", logSections(prose).length, 1);
+is("the error stays in the run", isErrorLine(lastSection(prose)), true);
+
+// The real line shape carries a pid and timestamp prefix.
+const prefixed = `38480> 2026-08-03 22:52:52> Program: Starting Squirrel Updater: --install .
+38480> 2026-08-03 22:52:52> Program: Starting install, writing to C:\\Users\\me\\AppData\\Local\\SquirrelTemp
+38480> 2026-08-03 22:53:52> Program: Starting Squirrel Updater: --install .
+38480> 2026-08-03 22:53:52> Program: Starting install, writing to C:\\Users\\me\\AppData\\Local\\SquirrelTemp`;
+is("prefixed runs split", logSections(prefixed).length, 2);
 is(
   "an old error is not the last section",
   isErrorLine(lastSection(appended)),
