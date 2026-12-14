@@ -336,10 +336,14 @@ is(
   logSections(quotedColumn0).length,
   1,
 );
+// The old whole-file probe also returned one section, but dropped the head lines;
+// the surviving run must still hold them, and the error.
+const onlyRun = logSections(quotedColumn0)[0];
 is(
-  "the error stays in the run (column 0)",
-  isErrorLine(lastSection(quotedColumn0)),
+  "the head lines stay in the run (column 0)",
+  /Program: Starting install/.test(onlyRun),
   true,
 );
+is("the error stays in the run (column 0)", isErrorLine(onlyRun), true);
 
 console.log(`squirrel-log: ${checks} checks OK`);

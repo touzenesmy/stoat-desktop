@@ -24,6 +24,19 @@ export function isElevated(): Promise<Elevation> {
   return cached;
 }
 
+/**
+ * What a failed `net session` means. Killed at the timeout, or net.exe not found at
+ * all, measured nothing and must not be reported as "no". A plain failure is a
+ * best-effort "no": the Server (LanmanServer) service can be stopped, and the dialog
+ * is a warning, not a gate.
+ */
+export function classifyProbeError(
+  error: { killed?: boolean; code?: string | number | null } | null,
+): Elevation {
+  if (error && (error.killed || error.code === "ENOENT")) return "unknown";
+  return "no";
+}
+
 function probe(): Promise<Elevation> {
   if (process.platform !== "win32") return Promise.resolve("no");
   return new Promise((resolve) => {
@@ -34,16 +47,7 @@ function probe(): Promise<Elevation> {
         { timeout: 2500, windowsHide: true },
         (error) => {
           if (!error) return resolve("yes");
-          // Killed at the timeout: unknown. "net session" also fails when the
-          // Server (LanmanServer) service is stopped, so a plain failure is a
-          // best-effort "no"; the dialog is a warning, not a gate.
-          // Killed at the timeout, or net.exe not found at all: the probe did not
-          // measure anything, and the log must not claim it did.
-          const code = (error as { code?: string }).code;
-          if ((error as { killed?: boolean }).killed || code === "ENOENT") {
-            return resolve("unknown");
-          }
-          return resolve("no");
+          resolve(classifyProbeError(error));
         },
       );
     } catch {
