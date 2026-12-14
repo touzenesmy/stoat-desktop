@@ -43,17 +43,11 @@ const STAMP =
 // run header looks like. A timestamp quoted inside an error is indented or prefixed.
 const HEADER_STAMP = new RegExp(`^(?:\\d+>\\s*)?${STAMP.source}`);
 
-// In a file whose headers carry no stamp, a header is a line that STARTS with the
-// marker. An indented or prefixed line is quoted text inside an error.
-const MARKER_AT_START =
-  /^(?:Program:\s*)?Starting (?:Squirrel(?: Updater)?|CheckForUpdate|Update|ProcessStart)\b/i;
-
 function startsRun(line: string, hasStamps: boolean): boolean {
   // A quoted log line inside an error message can begin with the marker verbatim;
-  // real headers either carry the stamp or start the line, and quoted text is
-  // indented or preceded by something.
+  // a real header either carries the stamp or starts the line.
   if (hasStamps) return HEADER_STAMP.test(line) && MARKER.test(messageOf(line));
-  return MARKER_AT_START.test(line);
+  return MARKER.test(line);
 }
 
 /** Split a log into per-run sections, keeping each section's own text. */
@@ -61,12 +55,14 @@ export function logSections(text: string): string[] {
   if (!text) return [];
   const sections: string[] = [];
   let current: string[] = [];
-  // Whether headers carry a stamp is decided by real headers only: a timestamp
-  // quoted inside an error (indented, or preceded by text) must not flip the mode
-  // and then reject every genuine header.
-  const stampedHeaders = text
+  // The mode is set by the FIRST run header, not by any line: a stamped header
+  // quoted verbatim inside a later error must not flip it and reject every genuine
+  // (unstamped) header after the quote.
+  const firstHeader = text
     .split(/\r?\n/)
-    .some((line) => HEADER_STAMP.test(line) && MARKER.test(messageOf(line)));
+    .find((line) => MARKER.test(messageOf(line)));
+  const stampedHeaders =
+    firstHeader !== undefined && HEADER_STAMP.test(firstHeader);
   for (const line of text.split(/\r?\n/)) {
     if (startsRun(line, stampedHeaders) && current.length) {
       sections.push(current.join("\n"));

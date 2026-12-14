@@ -87,5 +87,6 @@ is(
   readFileSync(log, "utf8"),
   "line one\nline two\n",
 );
+rmSync(dir, { recursive: true, force: true });
 
 console.log(`startup-log: ${checks} checks OK`);
