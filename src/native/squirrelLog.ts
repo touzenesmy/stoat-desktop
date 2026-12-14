@@ -28,10 +28,21 @@ export const OUR_EXE = "stoat-desktop.exe";
 const RUN_START = /^Starting Squirrel Updater\b/i;
 
 /**
- * The level is any word before the colon: Squirrel writes logLevel.ToString().ToLower(),
- * which is culture-sensitive — Turkish/Azerbaijani turn "Info" into "ınfo".
+ * Squirrel writes logLevel.ToString().ToLower(), which is culture-sensitive —
+ * Turkish/Azerbaijani turn "Info" into "ınfo". So the level is matched loosely and
+ * normalised; the known spellings are listed for the legacy shape, where a message
+ * can also start with a word and a colon ("Denied: ...") that is not a level.
  */
 const LEVEL = /^(\S+?):\s*/;
+const KNOWN_LEVELS = new Set([
+  "info",
+  "warn",
+  "warning",
+  "error",
+  "fatal",
+  "debug",
+  "verbose",
+]);
 
 function normaliseLevel(word: string): string {
   return word.toLowerCase().replace(/\u0131/g, "i");
@@ -52,10 +63,13 @@ export function parseLogLine(raw: string): LogLine {
   let level: string | undefined;
   let entry = false;
 
-  const bracket = text.match(/^\[([^\]]+)\]\s*(\S+?):\s*(.*)$/);
+  const bracket = text.match(/^\[([^\]]+)\]\s*(?:(\S+?):\s*)?(.*)$/);
   if (bracket) {
+    // The stamp proves it is an entry; the word is a level unless it is "Program:"
+    // (a level-less line) or absent.
     entry = true;
-    level = normaliseLevel(bracket[2]);
+    const word = bracket[2] ? normaliseLevel(bracket[2]) : "";
+    if (word && word !== "program") level = word;
     text = bracket[3];
   } else {
     // Older shape: "38480> 2026-08-03 22:52:52> Program: message"
@@ -75,7 +89,7 @@ export function parseLogLine(raw: string): LogLine {
       text = text.replace(/^Program:\s*/i, "");
     } else {
       const lvl = text.match(LEVEL);
-      if (lvl) {
+      if (lvl && KNOWN_LEVELS.has(normaliseLevel(lvl[1]))) {
         entry = true;
         level = normaliseLevel(lvl[1]);
         text = text.slice(lvl[0].length);
@@ -175,25 +189,26 @@ export function hasErrorLine(text: string): boolean {
  * the last run. Stack-trace lines after it are continuation, not the reason.
  */
 export function reasonLine(text: string): string | null {
-  const lines = lastSection(text)
+  const all = lastSection(text)
     .split(/\r?\n/)
-    .map((line) => ({ line, ...parseLogLine(line) }))
-    .filter((entry) => entry.message);
-
-  const hasLevels = lines.some((line) => line.level);
+    .map((line) => ({ line, ...parseLogLine(line) }));
+  // Mode is decided before empty messages are dropped, the same way hasErrorLine does.
+  const hasLevels = all.some((line) => line.level);
   if (hasLevels) {
     // The entry's own header line, never the stack frames under it; and a warn entry
-    // is a recovered failure, not the reason a restart did not happen.
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const level = lines[i].level;
-      if (level === "error" || level === "fatal") return lines[i].line;
+    // is a recovered failure, not the reason a restart did not happen. An entry with
+    // an empty message still counts (the caller shows its generic text then).
+    for (let i = all.length - 1; i >= 0; i -= 1) {
+      const level = all[i].level;
+      if (level === "error" || level === "fatal") return all[i].line;
     }
     return null;
   }
   // Legacy logs carry no level word: the last error-ish line that STARTS an entry,
   // so a stack-trace line cannot become the quoted reason.
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    if (lines[i].entry && ERRORISH.test(lines[i].message)) return lines[i].line;
+  const withText = all.filter((entry) => entry.message);
+  for (let i = withText.length - 1; i >= 0; i -= 1) {
+    if (withText[i].entry && ERRORISH.test(withText[i].message)) return withText[i].line;
   }
   return null;
 }

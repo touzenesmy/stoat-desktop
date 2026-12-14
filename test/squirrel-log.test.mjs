@@ -220,4 +220,56 @@ is(
   "38480> 2026-08-03 22:52:53> Program: Really couldn't apply updates!: System.IO.IOException: denied",
 );
 
+// A legacy message that starts with a word and a colon is not a level.
+const legacyWord = String.raw`38480> 2026-08-03 22:52:52> Program: Starting Squirrel Updater: --update x
+38480> 2026-08-03 22:52:53> Denied: something went wrong
+38480> 2026-08-03 22:52:54> Program: could not open the file`;
+is(
+  "a message word before a colon is not a level",
+  parseLogLine("38480> 2026-08-03 22:52:53> Denied: something went wrong")
+    .level,
+  undefined,
+);
+is(
+  "the legacy keyword rule still finds the error",
+  hasErrorLine(legacyWord),
+  true,
+);
+is(
+  "and still quotes the entry",
+  /could not open the file/.test(reasonLine(legacyWord) || ""),
+  true,
+);
+
+// A bracket line with no level word is still an entry, and its message is the line.
+is(
+  "a level-less bracket line parses",
+  parseLogLine("[14/12/26 03:50:14] Program: boom").level,
+  undefined,
+);
+is(
+  "its message keeps the text",
+  parseLogLine("[14/12/26 03:50:14] Program: boom").message,
+  "boom",
+);
+is(
+  "a bracket line with no level still starts a run",
+  logSections(
+    "[14/12/26 03:50:14] Program: Starting Squirrel Updater: --update x",
+  )[0].includes("--update x"),
+  true,
+);
+
+// An error entry with an empty message is an error, even though nothing can be quoted.
+is(
+  "an empty error entry is still an error",
+  hasErrorLine("[14/12/26 03:50:14] error:"),
+  true,
+);
+is(
+  "it quotes its own line",
+  reasonLine("[14/12/26 03:50:14] error:"),
+  "[14/12/26 03:50:14] error:",
+);
+
 console.log(`squirrel-log: ${checks} checks OK`);
