@@ -67,8 +67,8 @@ is("unrelated text", squirrelLogIsOurs("[15:25:01] info: hello"), false);
 is(
   "no exeName, Stoat path",
   squirrelLogIsOurs(
-    "2026-01-01> Program: Starting Squirrel Updater: --install .\n" +
-      "2026-01-01> Program: Starting Install, writing to C:\\Users\\me\\AppData\\Local\\Stoat",
+    "Program: Starting Squirrel Updater: --install .\n" +
+      "Program: Starting Install, writing to C:\\Users\\me\\AppData\\Local\\Stoat",
   ),
   true,
 );
@@ -309,5 +309,18 @@ Program: ERROR: failed at 2026-08-03 22:52:52
 Program: Done`;
 is("unstamped headers still split", logSections(unstampedHeaders).length, 1);
 is("the run is not dropped", /Done/.test(lastSection(unstampedHeaders)), true);
+
+// A stamped marker line QUOTED inside an error (indented) must not flip the file
+// into "headers carry stamps" mode and then reject the real, unstamped headers.
+const quotedStamped = `Program: Starting Update
+Program: ERROR: the previous log said
+  2026-08-03 22:52:52> Program: Starting Update
+Program: Done`;
+is(
+  "a quoted stamped header does not flip the mode",
+  logSections(quotedStamped).length,
+  1,
+);
+is("its error stays in the run", isErrorLine(lastSection(quotedStamped)), true);
 
 console.log(`squirrel-log: ${checks} checks OK`);

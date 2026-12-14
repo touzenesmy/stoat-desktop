@@ -14,6 +14,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -163,5 +164,14 @@ const cleanDir = mkdtempSync(path.join(tmpdir(), "stoat-pack-clean-"));
 writeFileSync(path.join(cleanDir, "real.txt"), "x");
 assert.doesNotThrow(() => assertNoLinks(cleanDir), "a clean tree passes");
 checks += 1;
+
+// Every fixture root this file created goes away with it.
+for (const dir of [root, linkRoot, linkDir, cleanDir]) {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (_) {
+    /* already gone */
+  }
+}
 
 console.log(`share-audio-pack: ${checks} checks OK`);

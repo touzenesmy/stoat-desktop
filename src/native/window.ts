@@ -43,7 +43,7 @@ function buildUrl(): URL {
     // A malformed switch must not stop the app before the startup log can record
     // anything: fall back to the default server instead of throwing at module load,
     // and remember that it happened so the log does not read like a clean launch.
-    BUILD_URL_FALLBACK = raw !== fallback;
+    BUILD_URL_FALLBACK = true;
     return new URL(fallback);
   }
 }

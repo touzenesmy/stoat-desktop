@@ -39,11 +39,21 @@ function messageOf(line: string): string {
 const STAMP =
   /(?:\d{4}-\d{2}-\d{2}|\d{1,4}[/.]\d{1,2}[/.]\d{1,4})[ T]\d{1,2}:\d{2}(?::\d{2})?/;
 
+// A line that BEGINS with the stamp (optionally after Update.exe's pid): what a real
+// run header looks like. A timestamp quoted inside an error is indented or prefixed.
+const HEADER_STAMP = new RegExp(`^(?:\\d+>\\s*)?${STAMP.source}`);
+
+// In a file whose headers carry no stamp, a header is a line that STARTS with the
+// marker. An indented or prefixed line is quoted text inside an error.
+const MARKER_AT_START =
+  /^(?:Program:\s*)?Starting (?:Squirrel(?: Updater)?|CheckForUpdate|Update|ProcessStart)\b/i;
+
 function startsRun(line: string, hasStamps: boolean): boolean {
   // A quoted log line inside an error message can begin with the marker verbatim;
-  // requiring the timestamp real run headers carry keeps it from splitting a run.
-  if (hasStamps && !STAMP.test(line)) return false;
-  return MARKER.test(messageOf(line));
+  // real headers either carry the stamp or start the line, and quoted text is
+  // indented or preceded by something.
+  if (hasStamps) return HEADER_STAMP.test(line) && MARKER.test(messageOf(line));
+  return MARKER_AT_START.test(line);
 }
 
 /** Split a log into per-run sections, keeping each section's own text. */
@@ -51,11 +61,12 @@ export function logSections(text: string): string[] {
   if (!text) return [];
   const sections: string[] = [];
   let current: string[] = [];
-  // Whether headers carry a stamp is decided by the headers: an error message may
-  // quote an ISO timestamp, and a whole-file probe then rejected every real header.
+  // Whether headers carry a stamp is decided by real headers only: a timestamp
+  // quoted inside an error (indented, or preceded by text) must not flip the mode
+  // and then reject every genuine header.
   const stampedHeaders = text
     .split(/\r?\n/)
-    .some((line) => STAMP.test(line) && MARKER.test(messageOf(line)));
+    .some((line) => HEADER_STAMP.test(line) && MARKER.test(messageOf(line)));
   for (const line of text.split(/\r?\n/)) {
     if (startsRun(line, stampedHeaders) && current.length) {
       sections.push(current.join("\n"));
