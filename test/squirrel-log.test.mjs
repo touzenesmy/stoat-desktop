@@ -324,10 +324,13 @@ is(
 
 // A regional time separator that is a word (fr-CA writes "22 h 20 h 05").
 const frCa = `[13-12-26 22 h 20 h 05] info: Program: Starting Squirrel Updater: --update x
-[13-12-26 22 h 20 h 06] warn: Program: Failed to apply updates, falling back to full updates
+[13-12-26 22 h 20 h 06] info: Program: Applying
 [13-12-26 22 h 20 h 07] info: Program: Starting Squirrel Updater: --processStart stoat-desktop.exe
-[13-12-26 22 h 20 h 08] info: Program: Done`;
+[13-12-26 22 h 20 h 08] warn: Program: Failed to apply updates, falling back to full updates
+[13-12-26 22 h 20 h 09] info: Program: Done`;
 is("a word-separated stamp still splits runs", logSections(frCa).length, 2);
-is("a recovered warning is not quoted under it", reasonLine(frCa), null);
+// The warning is in the LAST run, so this only passes when the stamp is recognised
+// and the bracketed mode applies: the recovered warning must not be quoted.
+is("a recovered warning in the last run is not quoted", reasonLine(frCa), null);
 
 console.log(`squirrel-log: ${checks} checks OK`);

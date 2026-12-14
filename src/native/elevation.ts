@@ -32,6 +32,7 @@ export function isElevated(): Promise<Elevation> {
  */
 export function classifyProbeError(
   error: { killed?: boolean; code?: string | number | null } | null,
+  output = "",
 ): Elevation {
   // A missing error is not evidence of anything: only an actual failure of the
   // command is a (best-effort) "no". Success is judged by the caller.
@@ -40,9 +41,13 @@ export function classifyProbeError(
   // A string code is a spawn failure (ENOENT, EACCES, EPERM, UNKNOWN): the command
   // never ran, so nothing was measured.
   if (typeof error.code === "string") return "unknown";
-  // A numeric code is net's exit status. Only access denied (system error 5, which
-  // net reports as 2 or 5 depending on the build) is evidence of a non-elevated
-  // token; a stopped Server service (2114) and anything else measured nothing.
+  // net words its failures in the output, not in the exit code: system error 5 is
+  // access denied (the non-elevated answer), 2114 is a Server service that is not
+  // running (measured nothing).
+  if (/\b(?:system error )?2114\b|service.*not (?:been )?started/i.test(output))
+    return "unknown";
+  if (/\bsystem error 5\b|access is denied/i.test(output)) return "no";
+  // No usable text: fall back to the exit code, where 2 or 5 is access denied.
   if (error.code === 2 || error.code === 5) return "no";
   return "unknown";
 }
@@ -54,6 +59,8 @@ export type ProbeRunner = (
   options: { timeout: number; windowsHide: boolean },
   callback: (
     error: { killed?: boolean; code?: string | number | null } | null,
+    stdout?: string,
+    stderr?: string,
   ) => void,
 ) => void;
 
@@ -73,10 +80,15 @@ export function probeWith(
         NET_EXE,
         ["session"],
         { timeout: 2500, windowsHide: true },
-        (error) => {
+        (error, stdout, stderr) => {
           // No error means the command succeeded — the only evidence of an elevated
-          // token; everything else goes through the classifier.
-          resolve(error ? classifyProbeError(error) : "yes");
+          // token. Otherwise the classifier reads net's output, because the exit code
+          // does not carry the reason.
+          resolve(
+            error
+              ? classifyProbeError(error, `${stdout ?? ""}${stderr ?? ""}`)
+              : "yes",
+          );
         },
       );
     } catch {

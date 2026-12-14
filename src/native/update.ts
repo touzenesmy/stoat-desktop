@@ -224,7 +224,10 @@ function newestLog(): string | null {
     // outrank the current run.
     const byAction = new Map<string, { file: string; mtime: number }>();
     for (const file of own) {
-      const base = path.basename(file).replace(/\.\d+\.log$/i, ".log").toLowerCase();
+      const base = path
+        .basename(file)
+        .replace(/\.\d+\.log$/i, ".log")
+        .toLowerCase();
       let mtime = 0;
       try {
         mtime = fs.statSync(file).mtimeMs;
@@ -232,7 +235,8 @@ function newestLog(): string | null {
         /* unreadable */
       }
       const current = byAction.get(base);
-      if (!current || mtime > current.mtime) byAction.set(base, { file, mtime });
+      if (!current || mtime > current.mtime)
+        byAction.set(base, { file, mtime });
     }
     const chosen = pickLog(
       [...byAction.values()].map(({ file, mtime }) => {

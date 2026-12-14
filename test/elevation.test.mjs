@@ -66,20 +66,26 @@ is(
 
 // The wiring, not just the classifier: a regression that drops the argument, or
 // resolves a killed probe as "no", must fail here.
-const runner = (outcome) => (file, args, options, cb) => {
-  // The command wiring is part of the contract: a probe that runs the wrong command
-  // or without its timeout is the failure this test exists to catch.
-  assert.ok(file.endsWith("net.exe"), `runs net.exe (${file})`);
-  assert.ok(
-    /System32/i.test(file),
-    "by its absolute path, not from the working folder",
-  );
-  assert.deepEqual(args, ["session"], "asks for sessions (elevation evidence)");
-  assert.equal(options.windowsHide, true, "no console flash");
-  assert.ok(options.timeout > 0 && options.timeout <= 5000, "bounded probe");
-  if (outcome === "throw") throw new Error("spawn failed");
-  cb(outcome);
-};
+const runner =
+  (outcome, output = "") =>
+  (file, args, options, cb) => {
+    // The command wiring is part of the contract: a probe that runs the wrong command
+    // or without its timeout is the failure this test exists to catch.
+    assert.ok(file.endsWith("net.exe"), `runs net.exe (${file})`);
+    assert.ok(
+      /System32/i.test(file),
+      "by its absolute path, not from the working folder",
+    );
+    assert.deepEqual(
+      args,
+      ["session"],
+      "asks for sessions (elevation evidence)",
+    );
+    assert.equal(options.windowsHide, true, "no console flash");
+    assert.ok(options.timeout > 0 && options.timeout <= 5000, "bounded probe");
+    if (outcome === "throw") throw new Error("spawn failed");
+    cb(outcome, output, "");
+  };
 is("success means elevated", await probeWith(runner(null), "win32"), "yes");
 is(
   "killed means unknown",
@@ -89,6 +95,11 @@ is(
 is(
   "ENOENT means unknown",
   await probeWith(runner({ code: "ENOENT" }), "win32"),
+  "unknown",
+);
+is(
+  "a stopped service through the wiring",
+  await probeWith(runner({ code: 2 }, "System error 2114"), "win32"),
   "unknown",
 );
 is(

@@ -48,6 +48,18 @@ function normaliseLevel(word: string): string {
   return word.toLowerCase().replace(/\u0131/g, "i");
 }
 
+/**
+ * Is this bracket a date/time stamp? Squirrel formats it with the machine's regional
+ * settings, and some cultures use a word as the time separator (fr-CA writes
+ * "13-12-26 22 h 20 h 05"), so a fixed ":" or "." test is not enough. "[13,0]" must
+ * not qualify.
+ */
+function looksLikeStamp(inner: string): boolean {
+  if (!/\d/.test(inner)) return false;
+  if (/\d{1,2}[:.]\d{2}/.test(inner)) return true;
+  return /\d{1,2}\s*[hH]\s*\d{2}/.test(inner) && inner.length >= 8;
+}
+
 export interface LogLine {
   /** The message with the envelope removed. */
   message: string;
@@ -70,7 +82,7 @@ export function parseLogLine(raw: string): LogLine {
   if (bracket) {
     // Only a stamp-shaped bracket proves entry-hood: "[13,0] error: ..." is message
     // text that happens to start with a bracket.
-    bracketed = /\d{1,2}[:.]\d{2}/.test(bracket[1]);
+    bracketed = looksLikeStamp(bracket[1]);
     // The stamp proves it is an entry; the word is a level unless it is "Program:"
     // (a level-less line) or absent.
     entry = true;
@@ -212,7 +224,8 @@ export function reasonLine(text: string): string | null {
     // The entry's own header line, never the stack frames under it; a warn entry is a
     // recovered failure, not the reason a restart did not happen.
     const entries = all.filter(
-      (line) => line.bracketed && (line.level === "error" || line.level === "fatal"),
+      (line) =>
+        line.bracketed && (line.level === "error" || line.level === "fatal"),
     );
     if (!entries.length) return null;
     // Squirrel logs the cause and then re-throws it, so a run usually ends with a
@@ -220,7 +233,9 @@ export function reasonLine(text: string): string | null {
     // that catch-all; if the run has only the catch-all, quote it.
     const cause = [...entries]
       .reverse()
-      .find((line) => !/^Finished with unhandled exception/i.test(line.message));
+      .find(
+        (line) => !/^Finished with unhandled exception/i.test(line.message),
+      );
     return (cause ?? entries[entries.length - 1]).line;
   }
   // Legacy logs (pid/stamp shape, with or without level words): the last entry that is

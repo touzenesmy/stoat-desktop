@@ -123,7 +123,8 @@ if (acquiredLock) {
           // is elevated, and a default "Quit" would quit on Enter for no reason.
           buttons: ["Quit now", "Continue anyway"],
           defaultId: 1,
-          cancelId: 0,
+          // Esc, the title-bar X and Alt+F4 all return cancelId; it must not quit.
+          cancelId: 1,
           noLink: true,
         })
         .then(({ response }) => {
