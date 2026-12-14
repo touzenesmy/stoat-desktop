@@ -33,7 +33,10 @@ export function isElevated(): Promise<Elevation> {
 export function classifyProbeError(
   error: { killed?: boolean; code?: string | number | null } | null,
 ): Elevation {
-  if (error && (error.killed || error.code === "ENOENT")) return "unknown";
+  // A missing error is not evidence of anything: only an actual failure of the
+  // command is a (best-effort) "no". Success is judged by the caller.
+  if (!error) return "unknown";
+  if (error.killed || error.code === "ENOENT") return "unknown";
   return "no";
 }
 
@@ -65,6 +68,6 @@ export function probeWith(
   });
 }
 
-function probe(): Promise<Elevation> {
+export function probe(): Promise<Elevation> {
   return probeWith(execFile as unknown as ProbeRunner);
 }

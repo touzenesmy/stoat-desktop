@@ -346,4 +346,16 @@ is(
 );
 is("the error stays in the run (column 0)", isErrorLine(onlyRun), true);
 
+// Some locales write the time with dots: the header must still be recognised.
+const dotTime = `09.12.26 22.52.52> Program: Starting Update
+09.12.26 22.52.53> ERROR: could not acquire update lock
+09.12.26 22.52.54> Program: Starting ProcessStart
+09.12.26 22.52.55> Program: Done`;
+is("dot-time stamps split runs", logSections(dotTime).length, 2);
+is(
+  "the dot-time run holds its error",
+  isErrorLine(logSections(dotTime)[0]),
+  true,
+);
+
 console.log(`squirrel-log: ${checks} checks OK`);

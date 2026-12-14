@@ -12,7 +12,7 @@ const { outputFiles } = await build({
   target: "node20",
   external: ["node:child_process"],
 });
-const { classifyProbeError, probeWith } = await import(
+const { classifyProbeError, probe, probeWith } = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].text).toString("base64")
 );
@@ -23,7 +23,11 @@ const is = (label, actual, expected) => {
   checks += 1;
 };
 
-is("success", classifyProbeError(null), "no");
+is(
+  "no error is not evidence of not-elevated",
+  classifyProbeError(null),
+  "unknown",
+);
 is(
   "killed at the timeout measured nothing",
   classifyProbeError({ killed: true }),
@@ -40,6 +44,12 @@ is("other failures are no", classifyProbeError({}), "no");
 // The wiring, not just the classifier: a regression that drops the argument, or
 // resolves a killed probe as "no", must fail here.
 const runner = (outcome) => (file, args, options, cb) => {
+  // The command wiring is part of the contract: a probe that runs the wrong command
+  // or without its timeout is the failure this test exists to catch.
+  assert.equal(file, "net", "runs net");
+  assert.deepEqual(args, ["session"], "asks for sessions (elevation evidence)");
+  assert.equal(options.windowsHide, true, "no console flash");
+  assert.ok(options.timeout > 0 && options.timeout <= 5000, "bounded probe");
   if (outcome === "throw") throw new Error("spawn failed");
   cb(outcome);
 };
@@ -69,5 +79,8 @@ is(
   await probeWith(runner(null), "linux"),
   "no",
 );
+
+// The production probe on this platform: the platform gate, not the runner, decides.
+is("probe() on a non-Windows host says no", await probe(), "no");
 
 console.log(`elevation: ${checks} checks OK`);

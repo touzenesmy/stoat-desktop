@@ -51,9 +51,14 @@ export function shareAudioFor(
   sourceId: string,
   ctx: AudioContext,
 ): AudioDecision {
-  // A whole screen can honestly offer the computer's sound.
-  if (sourceId.startsWith("screen"))
-    return { kind: "system", device: "loopback" };
+  // A whole screen can offer the computer's sound — where Electron provides the
+  // loopback device, which is Windows only. Elsewhere the honest kind is "none":
+  // promising "system" would leave the box ticked and the share silent.
+  if (sourceId.startsWith("screen")) {
+    return ctx.platform === "win32"
+      ? { kind: "system", device: "loopback" }
+      : { kind: "none" };
+  }
 
   // Per-app loopback needs a window handle and Windows.
   if (!sourceId.startsWith("window:")) return { kind: "none" };

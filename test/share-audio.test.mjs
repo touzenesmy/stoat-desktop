@@ -51,10 +51,20 @@ is("screen -> system", shareAudioFor("screen:0:0", win11), {
   kind: "system",
   device: "loopback",
 });
-is("screen on linux -> system", shareAudioFor("screen:0:0", linux), {
-  kind: "system",
-  device: "loopback",
-});
+is(
+  "screen on linux -> none (loopback is Windows-only)",
+  shareAudioFor("screen:0:0", linux),
+  {
+    kind: "none",
+  },
+);
+is(
+  "screen on macOS -> none",
+  shareAudioFor("screen:0:0", { ...linux, platform: "darwin" }),
+  {
+    kind: "none",
+  },
+);
 
 // --- windows ----------------------------------------------------------------
 is("window on win11 -> that app", shareAudioFor("window:111:0", win11), {
