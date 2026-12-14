@@ -12,7 +12,7 @@ const { outputFiles } = await build({
   target: "node20",
   external: ["node:child_process"],
 });
-const { classifyProbeError } = await import(
+const { classifyProbeError, probeWith } = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].text).toString("base64")
 );
@@ -36,5 +36,38 @@ is(
 );
 is("access denied is a best-effort no", classifyProbeError({ code: 5 }), "no");
 is("other failures are no", classifyProbeError({}), "no");
+
+// The wiring, not just the classifier: a regression that drops the argument, or
+// resolves a killed probe as "no", must fail here.
+const runner = (outcome) => (file, args, options, cb) => {
+  if (outcome === "throw") throw new Error("spawn failed");
+  cb(outcome);
+};
+is("success means elevated", await probeWith(runner(null), "win32"), "yes");
+is(
+  "killed means unknown",
+  await probeWith(runner({ killed: true }), "win32"),
+  "unknown",
+);
+is(
+  "ENOENT means unknown",
+  await probeWith(runner({ code: "ENOENT" }), "win32"),
+  "unknown",
+);
+is(
+  "access denied means no",
+  await probeWith(runner({ code: 5 }), "win32"),
+  "no",
+);
+is(
+  "a throw means unknown",
+  await probeWith(runner("throw"), "win32"),
+  "unknown",
+);
+is(
+  "other platforms are not elevated",
+  await probeWith(runner(null), "linux"),
+  "no",
+);
 
 console.log(`elevation: ${checks} checks OK`);

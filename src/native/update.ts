@@ -142,12 +142,11 @@ function installRoot(): string | null {
 }
 
 /**
- * Update.exe 2.0.1 names its log after the action it ran —
- * `Squirrel-CheckForUpdate.log`, `Squirrel-Update.log`, … — all in the install
- * root. Older Squirrel builds wrote `Squirrel.log` next to the app or in
- * SquirrelTemp, so those are kept as fallbacks.
+ * Logs this app owns by location. Update.exe 2.0.1 names each log after the action
+ * it ran — `Squirrel-CheckForUpdate.log`, `Squirrel-Update.log`, … — in the install
+ * root; older Squirrel builds wrote a bare `Squirrel.log` there, so that is read too.
+ * Shared SquirrelTemp logs are handled separately, below.
  */
-/** Logs this app owns by location: Update.exe's own files in the install root. */
 function ownLogFiles(): string[] {
   const files: string[] = [];
   const root = installRoot();

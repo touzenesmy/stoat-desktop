@@ -37,21 +37,34 @@ export function classifyProbeError(
   return "no";
 }
 
-function probe(): Promise<Elevation> {
-  if (process.platform !== "win32") return Promise.resolve("no");
+/** The execFile shape the probe needs, so the wiring can be tested with stubs. */
+export type ProbeRunner = (
+  file: string,
+  args: string[],
+  options: { timeout: number; windowsHide: boolean },
+  callback: (
+    error: { killed?: boolean; code?: string | number | null } | null,
+  ) => void,
+) => void;
+
+export function probeWith(
+  run: ProbeRunner,
+  platform: string = process.platform,
+): Promise<Elevation> {
+  if (platform !== "win32") return Promise.resolve("no");
   return new Promise((resolve) => {
     try {
-      execFile(
-        "net",
-        ["session"],
-        { timeout: 2500, windowsHide: true },
-        (error) => {
-          if (!error) return resolve("yes");
-          resolve(classifyProbeError(error));
-        },
-      );
+      run("net", ["session"], { timeout: 2500, windowsHide: true }, (error) => {
+        // No error means the command succeeded — the only evidence of an elevated
+        // token; everything else goes through the classifier.
+        resolve(error ? classifyProbeError(error) : "yes");
+      });
     } catch {
       resolve("unknown");
     }
   });
+}
+
+function probe(): Promise<Elevation> {
+  return probeWith(execFile as unknown as ProbeRunner);
 }
