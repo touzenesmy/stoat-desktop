@@ -19,7 +19,9 @@
 //   from the will-navigate origin guard via isUpdaterWindow().
 // - Every path cleans up: listeners, loopback feed server, flush timer,
 //   the downloaded package (the feed serves it once, then it is deleted),
-//   the .part file (updaterCore owns that one) and the window.
+//   the .part file (updaterCore owns that one) and the window — which the
+//   finally takes down with hide → close → await `closed` (bounded), so the
+//   main window never opens over a still-visible updater splash.
 //
 // Skipped entirely (Stoat just launches, as before) when: non-win32, portable
 // zip (no Update.exe), !app.isPackaged, --hidden / config.startMinimisedToTray,
@@ -54,7 +56,9 @@ export type UpdaterOutcome = "continue" | "exit";
 
 let updaterWindow: BrowserWindow | null = null;
 let active = false;
-// True only while the flow closes its own window (never a user close).
+// True only while the flow closes its own window (never a user close) — held
+// across the whole close wait: close() posts WM_CLOSE on Windows and returns
+// while the window is still visible, so `close` can land after it.
 let updaterClosing = false;
 // Throttling: one executeJavaScript per ~100ms, latest state wins.
 let lastPushAt = 0;
@@ -202,6 +206,56 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+/**
+ * Bound on the `closed` wait in closeUpdaterWindow(): close() only posts
+ * WM_CLOSE on Windows — the native window stays visible until it processes
+ * the message. If `closed` has not landed by then, destroy() so a stuck
+ * window cannot strand startup behind it.
+ */
+const CLOSE_FALLBACK_MS = 750;
+
+/**
+ * Takes the updater window down: hide first (the native frame survives
+ * close() until WM_CLOSE is processed), then close and wait for `closed`.
+ * The wait is bounded by CLOSE_FALLBACK_MS; past that, destroy(). updaterClosing
+ * stays true across the whole wait so the close guard does not swallow a
+ * late `close` event.
+ */
+async function closeUpdaterWindow(win: BrowserWindow | null): Promise<void> {
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.hide();
+  } catch {
+    /* best effort */
+  }
+  if (win.isDestroyed()) return;
+  const closed = new Promise<boolean>((resolve) => {
+    win.once("closed", () => resolve(true));
+  });
+  updaterClosing = true;
+  try {
+    win.close();
+  } catch {
+    /* best effort */
+  }
+  let fallbackTimer: NodeJS.Timeout | undefined;
+  const raced = await Promise.race([
+    closed,
+    new Promise<boolean>((resolve) => {
+      fallbackTimer = setTimeout(() => resolve(false), CLOSE_FALLBACK_MS);
+    }),
+  ]);
+  if (fallbackTimer) clearTimeout(fallbackTimer);
+  if (!raced && !win.isDestroyed()) {
+    try {
+      win.destroy();
+    } catch {
+      /* best effort */
+    }
+  }
+  updaterClosing = false;
 }
 
 // --- install root / outcome marker (mirrors update.ts) --------------------
@@ -386,6 +440,16 @@ function relaunchUpdateExe(): boolean {
   } catch (_) {
     return false;
   }
+  // hide before the close dance: on Windows close() posts WM_CLOSE and the
+  // window stays visible until it processes the message — the quit below
+  // races it, so hide it up front
+  if (win && !win.isDestroyed()) {
+    try {
+      win.hide();
+    } catch {
+      /* best effort */
+    }
+  }
   // close the updater window cleanly BEFORE quitting: its close handler holds
   // every close while the flow is active
   updaterClosing = true;
@@ -413,6 +477,8 @@ export function isUpdaterActive(): boolean {
 export function focusUpdaterWindow(): void {
   const win = updaterWindow;
   if (!win || win.isDestroyed()) return;
+  // mid-close: the flow is waiting for this window to vanish — leave it be
+  if (updaterClosing) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -535,9 +601,11 @@ export async function runStartupUpdater(): Promise<UpdaterOutcome> {
       flushTimer = null;
     }
     pendingState = null;
-    updaterClosing = true;
-    if (win && !win.isDestroyed()) win.close();
-    updaterClosing = false;
+    // hide → close → wait for `closed` (bounded by CLOSE_FALLBACK_MS): on
+    // Windows close() posts WM_CLOSE and returns while the window is still
+    // visible, and main.ts creates the main window the moment this returns —
+    // waiting here is what keeps the two splashes from overlapping
+    await closeUpdaterWindow(win);
     // LAST: window-all-closed fires while the window goes away, and main.ts's
     // startupGuard must still see the updater flow alive
     active = false;

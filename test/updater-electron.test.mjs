@@ -254,12 +254,19 @@ function emitter() {
   };
 }
 
+// close() semantics for FakeWindow: delayMs null → the synchronous close
+// every existing case assumes; set → Windows WM_CLOSE (close() returns while
+// the window is still alive; `closed` lands delayMs later, or never when
+// firesClosed is false — the close was swallowed)
+const windowClose = { delayMs: null, firesClosed: true };
+
 class FakeWindow {
   constructor(options) {
     this.options = options;
     this.events = emitter();
     this.closePrevented = 0;
     this.destroyed = false;
+    this.hidden = false;
     this.shown = false;
     this.minimized = false;
     this.restored = false;
@@ -297,11 +304,29 @@ class FakeWindow {
         this.closePrevented += 1;
       },
     });
-    if (!prevented) {
-      this.destroyed = true;
-      this.events.emit("closed");
+    if (prevented) return;
+    if (windowClose.delayMs !== null) {
       sequence.push("window.close");
+      globalThis.setTimeout(() => {
+        if (windowClose.firesClosed === false) return;
+        this.destroyed = true;
+        this.events.emit("closed");
+        sequence.push("window.closed");
+      }, windowClose.delayMs);
+      return;
     }
+    this.destroyed = true;
+    this.events.emit("closed");
+    sequence.push("window.close");
+  }
+  hide() {
+    this.hidden = true;
+    sequence.push("window.hide");
+  }
+  destroy() {
+    this.destroyed = true;
+    sequence.push("window.destroy");
+    this.events.emit("closed");
   }
   show() {
     this.shown = true;
@@ -653,6 +678,7 @@ fs.writeFileSync(path.join(downloadDir, "stale-old.nupkg"), "stale");
   is("update: no exit yet", exitCalls.length - snap.exit, 0);
   is("update: sequence", sequence.slice(snap.seq), [
     "app.relaunch",
+    "window.hide",
     "window.close",
     "app.quit",
   ]);
@@ -697,7 +723,10 @@ installState.hook = () => fs.renameSync(updateExePath, updateExeBak);
   is("relaunch gone: no relaunch", relaunchCalls.length - snap.relaunch, 0);
   is("relaunch gone: marker absent", fs.existsSync(markerPath), false);
   is("relaunch gone: no quit", quitCalls.length - snap.quit, 0);
-  is("relaunch gone: sequence", sequence.slice(snap.seq), ["window.close"]);
+  is("relaunch gone: sequence", sequence.slice(snap.seq), [
+    "window.hide",
+    "window.close",
+  ]);
   is(
     "relaunch gone: error line",
     /relaunch impossible for stoat-desktop-1\.6\.78-full\.nupkg \(1\.6\.78\): no Update\.exe/.test(
@@ -731,6 +760,7 @@ appState.relaunchThrows = true;
   is("relaunch throws: no quit", quitCalls.length - snap.quit, 0);
   is("relaunch throws: sequence", sequence.slice(snap.seq), [
     "app.relaunch",
+    "window.hide",
     "window.close",
   ]);
   is(
@@ -848,6 +878,7 @@ installState.hook = () => {
   is("lifecycle: destroyed", w.destroyed, true);
   is("lifecycle: sequence", sequence.slice(snap.seq), [
     "app.relaunch",
+    "window.hide",
     "window.close",
     "app.quit",
   ]);
@@ -999,6 +1030,86 @@ resetFlow();
   ]);
   clearAllTimers();
   clearAllIntervals();
+}
+
+// --- 10. async window close (Windows WM_CLOSE) --------------------------------
+
+// Windows close() posts WM_CLOSE and returns while the native window is still
+// visible. runStartupUpdater() must not return until the window is really
+// gone (hidden, closed, `closed` awaited and bounded) — main.ts creates the
+// main window the moment it does.
+{
+  resetFlow();
+  feedState.mode = "uptodate";
+  windowClose.delayMs = 50;
+  {
+    const { outcome, snap, extras } = await run();
+    windowClose.delayMs = null;
+    const w = createdWindows.at(-1);
+    sequence.push("resolved");
+    is("async close: sequence", sequence.slice(snap.seq), [
+      "window.hide",
+      "window.close",
+      "window.closed",
+      "resolved",
+    ]);
+    is("async close: hidden", w.hidden, true);
+    is("async close: destroyed", w.destroyed, true);
+    is("async close: outcome", outcome, "continue");
+    is("async close: no timers", extras, []);
+    clearAllTimers();
+  }
+}
+
+{
+  resetFlow();
+  feedState.mode = "uptodate";
+  windowClose.delayMs = 50;
+  windowClose.firesClosed = false;
+  {
+    const { outcome, snap, extras } = await run();
+    windowClose.delayMs = null;
+    windowClose.firesClosed = true;
+    const w = createdWindows.at(-1);
+    sequence.push("resolved");
+    is("fallback close: sequence", sequence.slice(snap.seq), [
+      "window.hide",
+      "window.close",
+      "window.destroy",
+      "resolved",
+    ]);
+    is("fallback close: hidden", w.hidden, true);
+    is("fallback close: destroyed", w.destroyed, true);
+    is("fallback close: outcome", outcome, "continue");
+    is("fallback close: no timers", extras, []);
+    clearAllTimers();
+  }
+}
+
+{
+  resetFlow();
+  feedState.mode = "uptodate";
+  windowClose.delayMs = 50;
+  const focusProbe = [];
+  const realClose = FakeWindow.prototype.close;
+  FakeWindow.prototype.close = function (...args) {
+    realClose.apply(this, args);
+    if (this.destroyed) return;
+    this.minimized = true;
+    focusUpdaterWindow();
+    focusProbe.push({
+      restored: this.restored,
+      minimized: this.minimized,
+      focused: this.focused,
+    });
+  };
+  const { outcome } = await run();
+  FakeWindow.prototype.close = realClose;
+  is("async focus: probe", focusProbe, [
+    { restored: false, minimized: true, focused: false },
+  ]);
+  is("async focus: outcome", outcome, "continue");
+  clearAllTimers();
 }
 
 // --- cleanup -----------------------------------------------------------------------------
