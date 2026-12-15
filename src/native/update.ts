@@ -38,6 +38,7 @@ import {
   reasonLine,
   squirrelLogIsOurs,
 } from "./squirrelLog";
+import { resolveFeedUrl } from "./updaterCore";
 
 // Self-hosted Squirrel feed: the directory that holds RELEASES and the newest
 // .nupkg (published from the same build that produced this app).
@@ -607,11 +608,18 @@ export function registerUpdateIpc(): void {
 
 // --- Windows feed ---------------------------------------------------------
 
+function resolveFeed(): string {
+  return resolveFeedUrl(
+    app.commandLine.getSwitchValue("updater-feed"),
+    UPDATE_FEED,
+  );
+}
+
 function startFeedUpdater(): void {
   if (feedStarted) return;
   feedStarted = true;
   try {
-    autoUpdater.setFeedURL({ url: UPDATE_FEED });
+    autoUpdater.setFeedURL({ url: resolveFeed() });
   } catch (e) {
     lastFeedError = String(e).slice(0, 160);
     console.warn("update: cannot set feed", lastFeedError);

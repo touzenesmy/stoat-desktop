@@ -119,6 +119,22 @@ globalThis.clearTimeout = (id) => {
   }
   return realClearTimeout(id);
 };
+const liveIntervals = new Set();
+const realSetInterval = globalThis.setInterval;
+const realClearInterval = globalThis.clearInterval;
+globalThis.setInterval = (fn, ms, ...rest) => {
+  const id = realSetInterval(fn, ms, ...rest);
+  liveIntervals.add(id);
+  return id;
+};
+globalThis.clearInterval = (id) => {
+  liveIntervals.delete(id);
+  return realClearInterval(id);
+};
+function clearAllIntervals() {
+  for (const id of [...liveIntervals]) realClearInterval(id);
+  liveIntervals.clear();
+}
 const delayMultiset = () =>
   [...liveTimers].map((t) => t._ms).sort((a, b) => a - b);
 const extrasOf = (before) => {
@@ -147,11 +163,12 @@ const feedRequests = [];
 const feedSockets = new Set();
 const feedServer = http.createServer((req, res) => {
   feedRequests.push(req.url);
+  const url = req.url.startsWith("/feed/") ? req.url.slice(5) : req.url;
   if (feedState.mode === "down") {
     req.socket.destroy();
     return;
   }
-  if (req.url === "/RELEASES") {
+  if (url === "/RELEASES") {
     const body = Buffer.from(
       feedState.mode === "uptodate" ? releasesUptodate : releasesOk,
       "utf8",
@@ -163,7 +180,7 @@ const feedServer = http.createServer((req, res) => {
     res.end(body);
     return;
   }
-  if (req.url === `/${PKG_NAME}`) {
+  if (url === `/${PKG_NAME}`) {
     res.writeHead(200, {
       "Content-Type": "application/octet-stream",
       "Content-Length": PACKAGE.length,
@@ -197,6 +214,7 @@ const exitCalls = [];
 const feedUrls = [];
 let checkCount = 0;
 const switches = new Set();
+const switchValues = new Map();
 const appState = { isPackaged: true, relaunchThrows: false };
 const stubConfig = { minimised: false };
 const installState = { mode: "downloaded", hook: null };
@@ -302,6 +320,7 @@ class FakeWindow {
     return this.destroyed;
   }
 }
+FakeWindow.getAllWindows = () => [];
 
 const app = {
   get isPackaged() {
@@ -317,6 +336,7 @@ const app = {
   },
   commandLine: {
     hasSwitch: (name) => switches.has(name),
+    getSwitchValue: (name) => switchValues.get(name) ?? "",
   },
   relaunch(opts) {
     relaunchCalls.push(opts);
@@ -353,7 +373,13 @@ const autoUpdater = Object.assign(emitter(), {
 
 globalThis.__STOAT_STUB__ = {
   updateFeed: feedBaseUrl,
-  electron: { app, autoUpdater, BrowserWindow: FakeWindow },
+  electron: {
+    app,
+    autoUpdater,
+    BrowserWindow: FakeWindow,
+    ipcMain: { handle() {} },
+    shell: {},
+  },
   config: stubConfig,
 };
 
@@ -365,6 +391,8 @@ function stubPlugin() {
 export const app = e.app;
 export const autoUpdater = e.autoUpdater;
 export const BrowserWindow = e.BrowserWindow;
+export const ipcMain = e.ipcMain;
+export const shell = e.shell ?? {};
 `,
     "stub:config": `export const config = {
   get startMinimisedToTray() {
@@ -481,6 +509,7 @@ function resetFlow() {
   appState.isPackaged = true;
   appState.relaunchThrows = false;
   switches.clear();
+  switchValues.clear();
   stubConfig.minimised = false;
   fs.rmSync(markerPath, { force: true });
   if (!fs.existsSync(updateExePath) && fs.existsSync(updateExeBak)) {
@@ -829,6 +858,147 @@ installState.hook = () => {
   );
   is("lifecycle: timers", extras, [2000]);
   clearAllTimers();
+}
+
+// --- 8. startup feed override ------------------------------------------------
+
+resetFlow();
+feedState.mode = "ok";
+installState.mode = "downloaded";
+switchValues.set("updater-feed", `${feedBaseUrl}/feed`);
+{
+  const { outcome, snap, extras } = await run();
+  clearAllTimers();
+  is("feed override: outcome", outcome, "exit");
+  is("feed override: feed requests", feedRequests.slice(snap.reqs), [
+    "/feed/RELEASES",
+    `/feed/${PKG_NAME}`,
+  ]);
+  is(
+    "feed override: marker to",
+    JSON.parse(fs.readFileSync(markerPath, "utf8")).to,
+    "1.6.78",
+  );
+  is("feed override: relaunch", relaunchCalls.length - snap.relaunch, 1);
+  is("feed override: timers", extras, [2000]);
+}
+
+resetFlow();
+feedState.mode = "ok";
+installState.mode = "downloaded";
+switchValues.set("updater-feed", `${feedBaseUrl}/feed/`);
+{
+  const { outcome, snap, extras } = await run();
+  clearAllTimers();
+  is("feed override slash: outcome", outcome, "exit");
+  is("feed override slash: feed requests", feedRequests.slice(snap.reqs), [
+    "/feed/RELEASES",
+    `/feed/${PKG_NAME}`,
+  ]);
+  is(
+    "feed override slash: marker to",
+    JSON.parse(fs.readFileSync(markerPath, "utf8")).to,
+    "1.6.78",
+  );
+  is("feed override slash: timers", extras, [2000]);
+}
+
+resetFlow();
+feedState.mode = "ok";
+installState.mode = "downloaded";
+switchValues.set("updater-feed", "file:///srv/feed");
+{
+  const warns = [];
+  const realWarn = console.warn;
+  console.warn = (...args) => warns.push(args.join(" "));
+  const { outcome, snap, extras } = await run();
+  console.warn = realWarn;
+  clearAllTimers();
+  is("feed override invalid: outcome", outcome, "exit");
+  is("feed override invalid: feed requests", feedRequests.slice(snap.reqs), [
+    "/RELEASES",
+    `/${PKG_NAME}`,
+  ]);
+  is("feed override invalid: warnings", warns.length, 2);
+  is(
+    "feed override invalid: warning",
+    warns[0],
+    'updater: --updater-feed "file:///srv/feed" is not an http(s) origin — using the default feed',
+  );
+  is("feed override invalid: timers", extras, [2000]);
+}
+
+// --- 9. background feed ------------------------------------------------------
+
+// the data-URL import is cached by URL, and update.ts guards its feed against
+// a second startUpdateChecks call — the banner keeps every bundle's text (and
+// therefore its module instance) distinct per case
+let bundleSeq = 0;
+async function bundleUpdateModule() {
+  Object.defineProperty(process, "platform", {
+    value: REAL_PLATFORM,
+    configurable: true,
+  });
+  const { outputFiles } = await build({
+    entryPoints: [path.join(repoRoot, "src/native/update.ts")],
+    banner: { js: `// feed case ${bundleSeq++}` },
+    bundle: true,
+    format: "esm",
+    write: false,
+    platform: "node",
+    target: "node20",
+    plugins: [stubPlugin()],
+  });
+  Object.defineProperty(process, "platform", {
+    value: "win32",
+    configurable: true,
+  });
+  return await import(
+    "data:text/javascript;base64," +
+      Buffer.from(outputFiles[0].text).toString("base64")
+  );
+}
+
+resetFlow();
+{
+  const mod = await bundleUpdateModule();
+  const before = feedUrls.length;
+  mod.startUpdateChecks();
+  is("background feed: default", feedUrls.slice(before), [mod.UPDATE_FEED]);
+  clearAllTimers();
+  clearAllIntervals();
+}
+
+resetFlow();
+{
+  const mod = await bundleUpdateModule();
+  switchValues.set("updater-feed", `${feedBaseUrl}/feed`);
+  const before = feedUrls.length;
+  mod.startUpdateChecks();
+  is("background feed: override", feedUrls.slice(before), [
+    `${feedBaseUrl}/feed`,
+  ]);
+  switchValues.clear();
+  clearAllTimers();
+  clearAllIntervals();
+}
+
+resetFlow();
+{
+  const mod = await bundleUpdateModule();
+  switchValues.set("updater-feed", "file:///srv/feed");
+  const warns = [];
+  const realWarn = console.warn;
+  console.warn = (...args) => warns.push(args.join(" "));
+  const before = feedUrls.length;
+  mod.startUpdateChecks();
+  console.warn = realWarn;
+  is("background feed: invalid", feedUrls.slice(before), [mod.UPDATE_FEED]);
+  is("background feed: invalid warning", warns, [
+    'updater: --updater-feed "file:///srv/feed" is not an http(s) origin — using the default feed',
+  ]);
+  clearAllTimers();
+  clearAllIntervals();
 }
 
 // --- cleanup -----------------------------------------------------------------------------

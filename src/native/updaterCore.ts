@@ -46,6 +46,34 @@ export const FINAL_SUBS = {
   failed: "Update failed · opening current version",
 } as const;
 
+// --- feed URL --------------------------------------------------------------
+
+export function resolveFeedUrl(
+  raw: string | undefined,
+  fallback: string,
+): string {
+  const text = (raw ?? "").trim();
+  if (!text) return fallback;
+  let parsed: URL | null = null;
+  try {
+    parsed = new URL(text);
+  } catch {
+    /* unparseable — warned below */
+  }
+  if (
+    !parsed ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    !parsed.hostname
+  ) {
+    const safe = text.replace(/([?#]).*$/, "").replace(/(\/\/)[^/?#]*@/, "$1");
+    console.warn(
+      `updater: --updater-feed "${safe}" is not an http(s) origin — using the default feed`,
+    );
+    return fallback;
+  }
+  return text.replace(/\/+$/, "");
+}
+
 // --- RELEASES parsing ------------------------------------------------------
 
 export interface ReleaseEntry {

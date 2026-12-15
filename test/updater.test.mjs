@@ -25,6 +25,7 @@ const {
   downloadPackage,
   isNewer,
   parseReleases,
+  resolveFeedUrl,
   selectUpdate,
   startLocalFeed,
 } = await import(
@@ -44,6 +45,94 @@ const rejects = async (label, promise, re) => {
 
 const sha1 = (buf) => crypto.createHash("sha1").update(buf).digest("hex");
 const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "updater-test-"));
+
+// --- feed URL ---------------------------------------------------------------
+
+const feedDefault = "https://feed.example/stoat-updates";
+const warns = [];
+const realWarn = console.warn;
+console.warn = (...args) => warns.push(args.join(" "));
+
+is("no switch falls back", resolveFeedUrl(undefined, feedDefault), feedDefault);
+is("empty switch falls back", resolveFeedUrl("", feedDefault), feedDefault);
+is(
+  "whitespace switch falls back",
+  resolveFeedUrl("   ", feedDefault),
+  feedDefault,
+);
+is("empty values warn nothing", warns.length, 0);
+is(
+  "https override kept as-is",
+  resolveFeedUrl("https://feed.example/stoat-updates", feedDefault),
+  "https://feed.example/stoat-updates",
+);
+is(
+  "trailing slash trimmed",
+  resolveFeedUrl("https://feed.example/stoat-updates/", feedDefault),
+  feedDefault,
+);
+is(
+  "trailing slashes trimmed",
+  resolveFeedUrl("https://feed.example/stoat-updates///", feedDefault),
+  feedDefault,
+);
+is(
+  "http with port accepted",
+  resolveFeedUrl("http://127.0.0.1:8080/feed", feedDefault),
+  "http://127.0.0.1:8080/feed",
+);
+is(
+  "query kept on accepted url",
+  resolveFeedUrl("https://feed.example/?token=1", feedDefault),
+  "https://feed.example/?token=1",
+);
+is(
+  "port 443 kept from raw text",
+  resolveFeedUrl("https://feed.example:443/stoat-updates/", feedDefault),
+  "https://feed.example:443/stoat-updates",
+);
+is(
+  "file scheme falls back",
+  resolveFeedUrl("file:///srv/feed", feedDefault),
+  feedDefault,
+);
+is(
+  "javascript scheme falls back",
+  resolveFeedUrl("javascript:alert(1)", feedDefault),
+  feedDefault,
+);
+is(
+  "ftp scheme falls back",
+  resolveFeedUrl("ftp://feed.example/x", feedDefault),
+  feedDefault,
+);
+is(
+  "garbage falls back",
+  resolveFeedUrl("garbage?token=secret", feedDefault),
+  feedDefault,
+);
+is(
+  "unparseable creds fall back",
+  resolveFeedUrl("http://user:pass@", feedDefault),
+  feedDefault,
+);
+is("five bad values warn", warns.length, 5);
+is(
+  "warn shows the raw value",
+  warns[0],
+  'updater: --updater-feed "file:///srv/feed" is not an http(s) origin — using the default feed',
+);
+is(
+  "warn strips query",
+  warns[3],
+  'updater: --updater-feed "garbage" is not an http(s) origin — using the default feed',
+);
+is(
+  "warn strips credentials",
+  warns[4],
+  'updater: --updater-feed "http://" is not an http(s) origin — using the default feed',
+);
+console.warn = realWarn;
 
 // --- RELEASES parsing ---------------------------------------------------------
 

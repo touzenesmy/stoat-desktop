@@ -45,6 +45,7 @@ import {
   isNewer,
   LAUNCHING_TITLE,
   parseReleases,
+  resolveFeedUrl,
   selectUpdate,
   startLocalFeed,
 } from "./updaterCore";
@@ -308,11 +309,18 @@ function startupUpdaterEligible(): boolean {
 
 // --- feed -------------------------------------------------------------------
 
+function resolveFeed(): string {
+  return resolveFeedUrl(
+    app.commandLine.getSwitchValue("updater-feed"),
+    UPDATE_FEED,
+  );
+}
+
 async function fetchReleases(): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FEED_TIMEOUT_MS);
   try {
-    const res = await fetch(`${UPDATE_FEED}/RELEASES`, {
+    const res = await fetch(`${resolveFeed()}/RELEASES`, {
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(`feed returned HTTP ${res.status}`);
@@ -444,7 +452,7 @@ export async function runStartupUpdater(): Promise<UpdaterOutcome> {
         `${entry.filename}.part`,
       ]);
       const result = await downloadPackage({
-        url: `${UPDATE_FEED}/${entry.filename}`,
+        url: `${resolveFeed()}/${entry.filename}`,
         destDir: downloadDir(),
         filename: entry.filename,
         size: entry.size,
