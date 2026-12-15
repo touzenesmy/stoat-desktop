@@ -104,7 +104,10 @@ export function createMainWindow() {
     );
   }
 
-  // maximise the window if it was maximised before
+  // maximise the window if it was maximised before, unless it was created
+  // hidden: Electron's Maximize() shows a non-visible window immediately,
+  // which would defeat start-hidden startup — focusMainWindow() maximises it
+  // once it is shown instead
   if (config.windowState.isMaximised && !startHidden) {
     mainWindow.maximize();
   }
@@ -137,11 +140,15 @@ export function createMainWindow() {
 
   // keep track of window state
   function generateState() {
+    // normal bounds, not the maximised ones: getPosition()/getSize() report the
+    // maximised bounds while maximised, and those would be restored as the
+    // window's position and size on the next launch
+    const normal = mainWindow.getNormalBounds();
     config.windowState = {
-      x: mainWindow.getPosition()[0],
-      y: mainWindow.getPosition()[1],
-      width: mainWindow.getSize()[0],
-      height: mainWindow.getSize()[1],
+      x: normal.x,
+      y: normal.y,
+      width: normal.width,
+      height: normal.height,
       isMaximised: mainWindow.isMaximized(),
     };
   }
@@ -376,7 +383,16 @@ export function focusMainWindow() {
   }
   if (!windowAlive()) return;
   mainWindow.show();
-  mainWindow.restore();
+  // only a minimised window needs restoring: on Windows, restore() also
+  // un-maximises a maximised window, shrinking it back to its normal bounds
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  // a window created hidden was never maximised at startup — Electron's
+  // Maximize() would have shown it — so apply the saved state now that it is
+  // shown; config.windowState tracks unmaximise events, so a window the user
+  // unmaximised stays unmaximised
+  if (config.windowState.isMaximised && !mainWindow.isMaximized()) {
+    mainWindow.maximize();
+  }
   mainWindow.focus();
 }
 

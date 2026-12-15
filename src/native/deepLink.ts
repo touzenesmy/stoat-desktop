@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { app, ipcMain } from "electron";
 
+import { config } from "./config";
 import { isQuitting } from "./quitState";
 import { createMainWindow, mainWindow, windowAlive } from "./window";
 
@@ -61,7 +62,13 @@ export function openDeepLink(link: string) {
   // A recreated window may start hidden (start minimised), so show it too
   if (!windowAlive()) createMainWindow();
   mainWindow.show();
-  mainWindow.restore();
+  // only a minimised window needs restoring: on Windows, restore() also
+  // un-maximises a maximised window (same reason as focusMainWindow)
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  // apply the saved maximised state once shown (same as focusMainWindow)
+  if (config.windowState.isMaximised && !mainWindow.isMaximized()) {
+    mainWindow.maximize();
+  }
   mainWindow.focus();
 
   const target = deepLinkPath(link);
