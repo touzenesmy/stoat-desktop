@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Stoat Updater</title>
+    <style>
+      :root {
+        --panel: #251f33;
+        --ink: #ffffff;
+        --muted: rgba(255, 255, 255, 0.62);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--panel);
+        font-family:
+          ui-sans-serif,
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+        color: var(--ink);
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 40px;
+        overflow: hidden;
+        position: relative;
+      }
+      body::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background: radial-gradient(
+          360px 260px at 50% 30%,
+          rgba(255, 255, 255, 0.055),
+          transparent 70%
+        );
+      }
+      .logo {
+        width: 246px;
+        height: 243px;
+        position: relative;
+        z-index: 1;
+        filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.18));
+      }
+      .logo svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+        overflow: visible;
+      }
+      .fur {
+        fill: #fdfdfd;
+        fill-rule: evenodd;
+      }
+      .eye {
+        fill: #251f33;
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: stoat-blink 3s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+      }
+      @keyframes stoat-blink {
+        0%,
+        1% {
+          transform: scaleY(1);
+        }
+        2.2%,
+        3.4% {
+          transform: scaleY(0.06);
+        }
+        4.8%,
+        15.4% {
+          transform: scaleY(1);
+        }
+        16.6%,
+        17.8% {
+          transform: scaleY(0.06);
+        }
+        19%,
+        100% {
+          transform: scaleY(1);
+        }
+      }
+      .title {
+        font-size: 31px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        margin-top: 6px;
+        line-height: 1.15;
+        text-align: center;
+        position: relative;
+        z-index: 1;
+      }
+      .sub {
+        font-size: 14px;
+        color: var(--muted);
+        margin-top: 10px;
+        min-height: 20px;
+        text-align: center;
+        position: relative;
+        z-index: 1;
+        font-weight: 500;
+      }
+      .bar {
+        width: 360px;
+        max-width: 100%;
+        height: 11px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.13);
+        margin-top: 22px;
+        overflow: hidden;
+        position: relative;
+        z-index: 1;
+      }
+      .fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: #fdfdfd;
+        box-shadow: 0 0 14px rgba(255, 255, 255, 0.35);
+        transition: width 0.12s linear;
+        position: relative;
+        overflow: hidden;
+      }
+      .fill::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+          110deg,
+          transparent 25%,
+          rgba(37, 31, 51, 0.22) 45%,
+          transparent 65%
+        );
+        animation: sheen 1.6s linear infinite;
+      }
+      @keyframes sheen {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(100%);
+        }
+      }
+      .bar.indeterminate .fill {
+        width: 100%;
+        background: linear-gradient(
+          100deg,
+          transparent 15%,
+          #fdfdfd 50%,
+          transparent 85%
+        );
+        background-size: 45% 100%;
+        background-repeat: no-repeat;
+        animation: indeterminate 1.5s ease-in-out infinite;
+      }
+      @keyframes indeterminate {
+        0% {
+          background-position: -45% 0;
+        }
+        100% {
+          background-position: 145% 0;
+        }
+      }
+      .stage-dots {
+        display: flex;
+        gap: 6px;
+        margin-top: 16px;
+        height: 6px;
+        align-items: center;
+        position: relative;
+        z-index: 1;
+      }
+      .stage-dots i {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.18);
+        transition:
+          background 0.25s,
+          transform 0.25s;
+      }
+      .stage-dots i.on {
+        background: rgba(255, 255, 255, 0.88);
+        transform: scale(1.15);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .eye {
+          animation: none;
+        }
+        .fill::after {
+          animation: none;
+        }
+        .bar.indeterminate .fill {
+          animation: none;
+          background: rgba(253, 253, 253, 0.5);
+          background-size: 100% 100%;
+          background-position: 0 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="logo" aria-label="Blinking stoat">
+      <svg viewBox="0 0 450 445" role="img" aria-hidden="true">
+        <path
+          class="fur"
+          d="M155.0 108.0 C157.0 108.0 161.8 107.2 167.0 109.0 C172.2 110.8 177.8 112.8 186.0 119.0 C194.2 125.2 210.8 142.3 216.0 146.0 C221.2 149.7 218.2 143.7 217.0 141.0 C215.8 138.3 210.2 132.2 209.0 130.0 C207.8 127.8 204.0 128.7 210.0 128.0 C216.0 127.3 234.0 125.3 245.0 126.0 C256.0 126.7 265.7 128.0 276.0 132.0 C286.3 136.0 298.2 142.7 307.0 150.0 C315.8 157.3 322.7 166.8 329.0 176.0 C335.3 185.2 342.2 198.8 345.0 205.0 C347.8 211.2 345.3 211.5 346.0 213.0 C346.7 214.5 348.5 206.7 349.0 214.0 C349.5 221.3 346.8 246.0 349.0 257.0 C351.2 268.0 360.2 273.5 362.0 280.0 C363.8 286.5 361.7 291.7 360.0 296.0 C358.3 300.3 355.7 302.7 352.0 306.0 C348.3 309.3 344.3 312.7 338.0 316.0 C331.7 319.3 323.7 324.5 314.0 326.0 C304.3 327.5 298.2 327.8 280.0 325.0 C261.8 322.2 222.0 313.7 205.0 309.0 C188.0 304.3 184.8 301.0 178.0 297.0 C171.2 293.0 167.8 289.0 164.0 285.0 C160.2 281.0 158.7 280.7 155.0 273.0 C151.3 265.3 144.5 244.0 142.0 239.0 C139.5 234.0 140.2 239.2 140.0 243.0 C139.8 246.8 139.2 254.5 141.0 262.0 C142.8 269.5 145.2 279.0 151.0 288.0 C156.8 297.0 166.5 307.0 176.0 316.0 C185.5 325.0 199.2 333.0 208.0 342.0 C216.8 351.0 223.5 369.7 229.0 370.0 C234.5 370.3 237.8 349.7 241.0 344.0 C244.2 338.3 245.0 338.3 248.0 336.0 C251.0 333.7 257.7 328.5 259.0 330.0 C260.3 331.5 256.5 338.3 256.0 345.0 C255.5 351.7 255.5 363.5 256.0 370.0 C256.5 376.5 256.3 377.0 259.0 384.0 C261.7 391.0 267.3 403.7 272.0 412.0 C276.7 420.3 318.7 430.3 287.0 434.0 C255.3 437.7 116.7 449.7 82.0 434.0 C47.3 418.3 79.2 361.2 79.0 340.0 C78.8 318.8 79.7 318.0 81.0 307.0 C82.3 296.0 84.3 285.0 87.0 274.0 C89.7 263.0 92.0 254.3 97.0 241.0 C102.0 227.7 113.0 202.0 117.0 194.0 C121.0 186.0 120.2 192.0 121.0 193.0 C121.8 194.0 119.8 196.5 122.0 200.0 C124.2 203.5 130.3 211.3 134.0 214.0 C137.7 216.7 144.8 219.3 144.0 216.0 C143.2 212.7 132.0 202.2 129.0 194.0 C126.0 185.8 125.0 178.0 126.0 167.0 C127.0 156.0 131.7 137.2 135.0 128.0 C138.3 118.8 142.7 115.2 146.0 112.0 C149.3 108.8 153.5 109.7 155.0 109.0 C156.5 108.3 153.0 108.0 155.0 108.0 Z M318.0 110.0 C319.2 110.0 323.0 109.8 325.0 111.0 C327.0 112.2 328.8 114.5 330.0 117.0 C331.2 119.5 332.0 118.5 332.0 126.0 C332.0 133.5 333.0 158.8 330.0 162.0 C327.0 165.2 320.3 150.2 314.0 145.0 C307.7 139.8 295.7 133.8 292.0 131.0 C288.3 128.2 290.3 130.0 292.0 128.0 C293.7 126.0 297.7 121.8 302.0 119.0 C306.3 116.2 315.3 112.5 318.0 111.0 C320.7 109.5 316.8 110.0 318.0 110.0 Z M156.0 124.0 C154.0 126.0 148.0 128.5 145.0 136.0 C142.0 143.5 138.7 160.0 138.0 169.0 C137.3 178.0 139.2 185.2 141.0 190.0 C142.8 194.8 146.3 197.0 149.0 198.0 C151.7 199.0 156.3 199.0 157.0 196.0 C157.7 193.0 153.2 182.8 153.0 180.0 C152.8 177.2 154.7 178.5 156.0 179.0 C157.3 179.5 159.0 182.5 161.0 183.0 C163.0 183.5 168.0 184.8 168.0 182.0 C168.0 179.2 159.2 168.2 161.0 166.0 C162.8 163.8 175.8 169.3 179.0 169.0 C182.2 168.7 180.7 165.8 180.0 164.0 C179.3 162.2 172.7 158.8 175.0 158.0 C177.3 157.2 189.5 159.3 194.0 159.0 C198.5 158.7 200.7 157.2 202.0 156.0 C203.3 154.8 205.8 156.2 202.0 152.0 C198.2 147.8 185.0 135.7 179.0 131.0 C173.0 126.3 169.7 125.2 166.0 124.0 C162.3 122.8 158.7 124.0 157.0 124.0 C155.3 124.0 158.0 122.0 156.0 124.0 Z M334.0 278.0 C332.0 278.7 325.8 280.3 323.0 282.0 C320.2 283.7 317.8 285.5 317.0 288.0 C316.2 290.5 315.7 293.8 318.0 297.0 C320.3 300.2 326.5 305.5 331.0 307.0 C335.5 308.5 340.5 308.8 345.0 306.0 C349.5 303.2 355.8 294.0 358.0 290.0 C360.2 286.0 358.7 284.0 358.0 282.0 C357.3 280.0 357.8 278.7 354.0 278.0 C350.2 277.3 338.3 278.0 335.0 278.0 C331.7 278.0 336.0 277.3 334.0 278.0 Z"
+        />
+        <path
+          class="eye big"
+          d="M245.0 222.0 C246.2 221.8 250.8 221.8 252.0 222.0 C253.2 222.2 251.3 222.7 252.0 223.0 C252.7 223.3 255.3 223.7 256.0 224.0 C256.7 224.3 255.3 224.3 256.0 225.0 C256.7 225.7 259.3 227.2 260.0 228.0 C260.7 228.8 259.7 229.5 260.0 230.0 C260.3 230.5 261.7 229.8 262.0 231.0 C262.3 232.2 261.8 236.0 262.0 237.0 C262.2 238.0 262.8 236.8 263.0 237.0 C263.2 237.2 263.2 237.8 263.0 238.0 C262.8 238.2 262.2 237.0 262.0 238.0 C261.8 239.0 262.2 243.0 262.0 244.0 C261.8 245.0 261.3 243.3 261.0 244.0 C260.7 244.7 260.3 247.3 260.0 248.0 C259.7 248.7 259.3 247.7 259.0 248.0 C258.7 248.3 258.5 249.7 258.0 250.0 C257.5 250.3 256.5 249.7 256.0 250.0 C255.5 250.3 255.5 251.7 255.0 252.0 C254.5 252.3 253.3 251.8 253.0 252.0 C252.7 252.2 254.7 252.8 253.0 253.0 C251.3 253.2 244.7 253.2 243.0 253.0 C241.3 252.8 243.7 252.2 243.0 252.0 C242.3 251.8 239.7 252.2 239.0 252.0 C238.3 251.8 239.8 251.8 239.0 251.0 C238.2 250.2 234.8 248.2 234.0 247.0 C233.2 245.8 234.2 244.5 234.0 244.0 C233.8 243.5 233.2 244.3 233.0 244.0 C232.8 243.7 233.2 242.3 233.0 242.0 C232.8 241.7 233.2 243.3 232.0 242.0 C231.8 240.7 231.8 235.3 232.0 234.0 C232.2 232.7 232.7 235.0 233.0 234.0 C233.3 233.0 233.3 229.2 234.0 228.0 C234.7 226.8 236.3 227.7 237.0 227.0 C237.7 226.3 236.7 224.7 238.0 224.0 C239.3 223.3 243.8 223.3 245.0 223.0 C246.2 222.7 243.8 222.2 245.0 222.0 Z"
+        />
+        <path
+          class="eye small"
+          d="M347.0 212.0 C347.7 211.8 350.3 205.8 351.0 212.0 C351.7 218.2 351.3 242.8 351.0 249.0 C350.7 255.2 349.2 252.5 349.0 249.0 C348.8 245.5 350.0 231.5 350.0 228.0 C350.0 224.5 349.2 229.7 349.0 228.0 C348.8 226.3 349.2 219.7 349.0 218.0 C348.8 216.3 348.2 218.7 348.0 218.0 C347.8 217.3 348.2 214.7 348.0 214.0 C347.8 213.3 347.2 214.2 347.0 214.0 C346.8 213.8 347.0 213.3 347.0 213.0 C347.0 212.7 346.3 212.2 347.0 212.0 Z M331.0 218.0 C332.2 217.8 336.7 217.7 338.0 218.0 C339.3 218.3 338.5 219.7 339.0 220.0 C339.5 220.3 340.7 219.8 341.0 220.0 C341.3 220.2 340.7 220.7 341.0 221.0 C341.3 221.3 342.7 221.5 343.0 222.0 C343.3 222.5 344.7 223.5 343.0 224.0 C343.3 224.5 344.8 227.5 345.0 228.0 C345.2 228.5 346.0 226.2 346.0 228.0 C346.0 229.8 345.5 237.0 345.0 239.0 C344.5 241.0 343.5 239.3 343.0 240.0 C342.5 240.7 342.8 242.7 342.0 243.0 C341.2 243.3 338.7 242.5 338.0 242.0 C337.3 241.5 338.3 240.5 338.0 240.0 C337.7 239.5 336.3 239.7 336.0 239.0 C335.7 238.3 336.3 236.7 336.0 236.0 C335.7 235.3 334.3 235.5 334.0 235.0 C333.7 234.5 334.2 233.3 334.0 233.0 C333.8 232.7 333.2 233.3 333.0 233.0 C332.8 232.7 333.2 231.3 333.0 231.0 C332.8 230.7 332.2 231.3 332.0 231.0 C331.8 230.7 332.2 229.3 331.0 229.0 C330.8 228.7 331.2 227.3 331.0 227.0 C330.8 226.5 330.2 227.5 330.0 227.0 C329.8 226.5 330.2 224.5 330.0 224.0 C329.8 223.5 329.2 224.5 329.0 224.0 C328.8 223.5 328.8 221.5 329.0 221.0 C329.2 220.5 329.8 221.3 330.0 221.0 C330.2 220.7 329.8 219.3 330.0 219.0 C330.2 218.7 330.8 219.2 331.0 219.0 C331.2 218.8 329.8 218.2 331.0 218.0 Z"
+        />
+      </svg>
+    </div>
+    <div class="title" id="title">Checking for updates…</div>
+    <div class="sub" id="sub">Reading the secure update feed</div>
+    <div class="bar indeterminate" id="bar">
+      <div class="fill indeterminate" id="fill"></div>
+    </div>
+    <div class="stage-dots" id="dots">
+      <i class="on"></i><i></i><i></i><i></i><i></i>
+    </div>
+    <script>
+      const titleEl = document.getElementById("title");
+      const subEl = document.getElementById("sub");
+      const bar = document.getElementById("bar");
+      const fill = document.getElementById("fill");
+      const dots = [...document.querySelectorAll("#dots i")];
+      const PHASE_DOTS = {
+        checking: 0,
+        downloading: 1,
+        verifying: 2,
+        installing: 3,
+        launching: 4,
+        uptodate: 4,
+      };
+      window.__setUpdaterState = function (next) {
+        if (!next || typeof next !== "object") return;
+        if (typeof next.title === "string" && next.title)
+          titleEl.textContent = next.title;
+        if (typeof next.sub === "string") subEl.textContent = next.sub;
+        if (typeof next.progress === "number" && isFinite(next.progress)) {
+          const pct = Math.max(0, Math.min(100, next.progress));
+          bar.classList.remove("indeterminate");
+          fill.classList.remove("indeterminate");
+          fill.style.width = pct.toFixed(1) + "%";
+        } else {
+          bar.classList.add("indeterminate");
+          fill.classList.add("indeterminate");
+          fill.style.width = "";
+        }
+        const idx = Object.prototype.hasOwnProperty.call(PHASE_DOTS, next.phase)
+          ? PHASE_DOTS[next.phase]
+          : undefined;
+        if (idx !== undefined)
+          dots.forEach((d, i) => d.classList.toggle("on", i <= idx));
+      };
+    </script>
+  </body>
+</html>

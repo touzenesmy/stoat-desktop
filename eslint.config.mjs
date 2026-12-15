@@ -29,7 +29,10 @@ export default defineConfig([
         Buffer: "readonly",
         console: "readonly",
         fetch: "readonly",
+        globalThis: "readonly",
         process: "readonly",
+        setImmediate: "readonly",
+        URL: "readonly",
       },
     },
   },
@@ -51,6 +54,7 @@ export default defineConfig([
           // resolve there even though the import is legitimate on Linux.
           ignore: [
             "^.*\\?asset$",
+            "^.*\\?raw$",
             "^typescript-eslint$",
             "^eslint/config$",
             "^node-pipewire$",

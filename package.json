@@ -18,7 +18,7 @@
     "run:nix": "/usr/bin/env electron-nix .",
     "test:share-audio": "node test/share-audio.test.mjs && node test/share-audio-pack.test.mjs",
     "test:squirrel-log": "node test/squirrel-log.test.mjs && node test/startup-log.test.mjs",
-    "test": "npm run test:share-audio --silent && npm run test:squirrel-log --silent && node test/elevation.test.mjs",
+    "test": "npm run test:share-audio --silent && npm run test:squirrel-log --silent && node test/elevation.test.mjs && node test/updater.test.mjs && node test/updater-electron.test.mjs",
     "test:voicekeys": "node --test \"src/**/*.test.ts\""
   },
   "keywords": [],

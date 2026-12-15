@@ -24,6 +24,12 @@ import {
   startUpdateChecks,
   whenInstallSettles,
 } from "./native/update";
+import {
+  focusUpdaterWindow,
+  isUpdaterActive,
+  isUpdaterWindow,
+  runStartupUpdater,
+} from "./native/updater";
 import { destroyVirtualMic, initVirtualMic } from "./native/virtualMic";
 import { destroyVoiceKeys } from "./native/voiceKeys";
 import {
@@ -95,78 +101,95 @@ if (acquiredLock) {
     }
   });
 
+  // true from the start of the ready handler until createMainWindow() has
+  // run: window-all-closed must not quit during the updater flow, nor in the
+  // gap between the updater closing its window and the main window appearing
+  let startupGuard = true;
+
   // create and configure the app when electron is ready
   app.on("ready", () => {
-    // create window and application contexts
-    initDeepLinks();
-    createMainWindow();
+    void (async () => {
+      // create window and application contexts
+      initDeepLinks();
 
-    // one line per launch in userData/startup.log: version, platform, the native
-    // share-audio state, and whether we were started elevated. After the window,
-    // because the elevation probe spawns a process.
-    writeStartupLog();
+      // installed Windows build: show the updater window FIRST, check the
+      // feed, download + verify + install, then launch Stoat. "exit" means the
+      // relaunch helper takes over from here — no main window is created.
+      const outcome = await runStartupUpdater();
+      if (outcome === "exit") return;
 
-    // An elevated Stoat cannot be replaced by Squirrel (the next install or
-    // update dies with -1) and is invisible to Quit from another session. Say so
-    // once, and let the user leave without fighting it.
-    void isElevated().then((elevated) => {
-      if (elevated !== "yes") return;
-      void dialog
-        .showMessageBox({
-          type: "warning",
-          title: "Stoat is running as administrator",
-          message: "Stoat was started as administrator.",
-          detail:
-            "Windows will not let an installer or update replace a running elevated app, " +
-            "so the next update can fail without a message. Close Stoat and start it normally " +
-            '(double-click its shortcut), not with "Run as administrator".',
-          // "Continue anyway" is the default: on a PC with UAC disabled every launch
-          // is elevated, and a default "Quit" would quit on Enter for no reason.
-          buttons: ["Quit now", "Continue anyway"],
-          defaultId: 1,
-          // Esc, the title-bar X and Alt+F4 all return cancelId; it must not quit.
-          cancelId: 1,
-          noLink: true,
-        })
-        .then(({ response }) => {
-          if (response === 0) app.quit();
-        });
-    });
+      createMainWindow();
 
-    // save first launch state
-    if (config.firstLaunch) {
-      // Doesn't do anything right now. Used to enable auto start, but that behaviour was removed.
-      // Left in case it gets used in the future.
-      config.firstLaunch = false;
-    }
+      // the main window exists: window-all-closed may now quit the app
+      startupGuard = false;
 
-    initTray();
-    initDiscordRpc();
-    initVirtualMic();
-    initAutoLaunch();
-    initBadges();
+      // one line per launch in userData/startup.log: version, platform, the native
+      // share-audio state, and whether we were started elevated. After the window,
+      // because the elevation probe spawns a process.
+      writeStartupLog();
 
-    // follow the link the app was started with; after the tray exists, as
-    // showing the window updates the tray menu
-    if (pendingDeepLink) {
-      openDeepLink(pendingDeepLink);
-      pendingDeepLink = undefined;
-    }
+      // An elevated Stoat cannot be replaced by Squirrel (the next install or
+      // update dies with -1) and is invisible to Quit from another session. Say so
+      // once, and let the user leave without fighting it.
+      void isElevated().then((elevated) => {
+        if (elevated !== "yes") return;
+        void dialog
+          .showMessageBox({
+            type: "warning",
+            title: "Stoat is running as administrator",
+            message: "Stoat was started as administrator.",
+            detail:
+              "Windows will not let an installer or update replace a running elevated app, " +
+              "so the next update can fail without a message. Close Stoat and start it normally " +
+              '(double-click its shortcut), not with "Run as administrator".',
+            // "Continue anyway" is the default: on a PC with UAC disabled every launch
+            // is elevated, and a default "Quit" would quit on Enter for no reason.
+            buttons: ["Quit now", "Continue anyway"],
+            defaultId: 1,
+            // Esc, the title-bar X and Alt+F4 all return cancelId; it must not quit.
+            cancelId: 1,
+            noLink: true,
+          })
+          .then(({ response }) => {
+            if (response === 0) app.quit();
+          });
+      });
 
-    // Windows taskbar/notification identity: do NOT override it. Electron sets the
-    // Squirrel ID (com.squirrel.Stoat.stoat-desktop) before any app code runs, and
-    // Squirrel writes that same ID on the Start menu shortcut and on every pin it
-    // re-creates. Overriding it here gave one process two identities, which is how a
-    // pinned shortcut and the running window end up as two taskbar buttons until
-    // explorer.exe restarts.
+      // save first launch state
+      if (config.firstLaunch) {
+        // Doesn't do anything right now. Used to enable auto start, but that behaviour was removed.
+        // Left in case it gets used in the future.
+        config.firstLaunch = false;
+      }
 
-    // our fork: announce a newer release and keep checking while the app runs
-    registerUpdateIpc();
-    // the client asks this one number for AFK detection (see native/idle.ts)
-    registerIdleIpc();
-    // the tray carries "Check for updates…" and, once one is found, a pending entry
-    startUpdateChecks(() => refreshTrayMenu());
-    refreshTrayMenu();
+      initTray();
+      initDiscordRpc();
+      initVirtualMic();
+      initAutoLaunch();
+      initBadges();
+
+      // follow the link the app was started with; after the tray exists, as
+      // showing the window updates the tray menu
+      if (pendingDeepLink) {
+        openDeepLink(pendingDeepLink);
+        pendingDeepLink = undefined;
+      }
+
+      // Windows taskbar/notification identity: do NOT override it. Electron sets the
+      // Squirrel ID (com.squirrel.Stoat.stoat-desktop) before any app code runs, and
+      // Squirrel writes that same ID on the Start menu shortcut and on every pin it
+      // re-creates. Overriding it here gave one process two identities, which is how a
+      // pinned shortcut and the running window end up as two taskbar buttons until
+      // explorer.exe restarts.
+
+      // our fork: announce a newer release and keep checking while the app runs
+      registerUpdateIpc();
+      // the client asks this one number for AFK detection (see native/idle.ts)
+      registerIdleIpc();
+      // the tray carries "Check for updates…" and, once one is found, a pending entry
+      startUpdateChecks(() => refreshTrayMenu());
+      refreshTrayMenu();
+    })();
   });
 
   // Focus the window if we try to launch again, following any stoat:// link
@@ -191,6 +214,14 @@ if (acquiredLock) {
       return;
     }
 
+    // the startup updater is running: its window is up (or about to be) and
+    // no main window exists yet — focus the updater, never drag a new one
+    // forward mid-update
+    if (isUpdaterActive()) {
+      focusUpdaterWindow();
+      return;
+    }
+
     const link = findDeepLink(argv);
     if (link) {
       openDeepLink(link);
@@ -204,12 +235,22 @@ if (acquiredLock) {
   // (irrespective of the minimise-to-tray option)
 
   app.on("window-all-closed", () => {
+    // no window of ours yet: the startup updater is running (it closes its
+    // own window at the end), or it just finished and the main window is being
+    // created — quitting here would kill the app before createMainWindow()
+    if (startupGuard) return;
     if (process.platform !== "darwin") {
       app.quit();
     }
   });
 
   app.on("activate", () => {
+    // same guard as second-instance: a re-activate while updating must not
+    // create a main window next to the updater window
+    if (isUpdaterActive()) {
+      focusUpdaterWindow();
+      return;
+    }
     if (BrowserWindow.getAllWindows().length === 0) {
       createMainWindow();
     } else {
@@ -221,6 +262,10 @@ if (acquiredLock) {
   app.on("web-contents-created", (_, contents) => {
     // prevent navigation out of build URL origin
     contents.on("will-navigate", (event, navigationUrl) => {
+      // the updater window loads its page from a data: URL: its origin is
+      // "null" and the guard below would block it into a blank window. The
+      // updater window loads exactly one data: URL and nothing navigates it.
+      if (isUpdaterWindow(BrowserWindow.fromWebContents(contents))) return;
       if (new URL(navigationUrl).origin !== BUILD_URL.origin) {
         event.preventDefault();
       }
