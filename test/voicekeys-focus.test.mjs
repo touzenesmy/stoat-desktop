@@ -1,0 +1,469 @@
+// Focus gating for voice keybinds (src/native/voiceKeys/index.ts): the module
+// is bundled by esbuild with electron / virtualMic / dbus-native / uiohook-napi
+// stubbed onto fakes, then setBindings() and the fake uiohook key events are
+// driven against fake windows that model focus — a press only reaches the
+// renderer while its window is focused, blur releases still deliver so the mic
+// never sticks, and stale releases from suppressed presses are dropped.
+//
+// Scenarios: a focused window delivers presses and releases; blur suppresses
+// until refocus; blur during a hold delivers the release once; a stale release
+// after refocus is dropped; a keyup after refocus is dropped; status still goes
+// out while unfocused; switching targets flushes the old window's hold and
+// detaches its listeners; window destruction drops the flush release and
+// detaches; destroyVoiceKeys() detaches and stops the hook; blur with nothing
+// held emits nothing; and hide/show without focus keeps the gate closed.
+
+import { build } from "esbuild";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
+let checks = 0;
+const is = (label, actual, expected) => {
+  assert.deepEqual(actual, expected, label);
+  checks += 1;
+};
+
+const ev = (action, pressed) => ({ action, pressed });
+const CTRL = 0x001d;
+const M = 0x0032;
+const BINDS = {
+  voice_push_to_talk: ["ControlLeft"],
+  voice_toggle_mute: ["KeyM"],
+};
+
+// --- fakes ----------------------------------------------------------------------
+
+function emitter() {
+  const listeners = new Map();
+  return {
+    on(name, fn) {
+      const list = listeners.get(name) ?? [];
+      list.push({ fn, once: false });
+      listeners.set(name, list);
+    },
+    once(name, fn) {
+      const list = listeners.get(name) ?? [];
+      list.push({ fn, once: true });
+      listeners.set(name, list);
+    },
+    removeListener(name, fn) {
+      const list = listeners.get(name) ?? [];
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].fn === fn) list.splice(i, 1);
+      }
+    },
+    off(name, fn) {
+      this.removeListener(name, fn);
+    },
+    listenerCount(name) {
+      return (listeners.get(name) ?? []).length;
+    },
+    emit(name, ...args) {
+      const list = listeners.get(name) ?? [];
+      for (const entry of [...list]) {
+        if (entry.once) {
+          const idx = list.indexOf(entry);
+          if (idx !== -1) list.splice(idx, 1);
+        }
+        entry.fn(...args);
+      }
+    },
+  };
+}
+
+const FOCUS_EVENTS = ["focus", "blur", "hide", "minimize", "show"];
+
+function makeWindow() {
+  const events = emitter();
+  const win = {
+    focused: false,
+    events,
+    on: (name, fn) => events.on(name, fn),
+    off: (name, fn) => events.off(name, fn),
+    listenerCount: (name) => events.listenerCount(name),
+    isFocused: () => win.focused,
+    focus() {
+      win.focused = true;
+      events.emit("focus");
+    },
+    blur() {
+      win.focused = false;
+      events.emit("blur");
+    },
+    hide() {
+      win.focused = false;
+      events.emit("hide");
+    },
+    minimize() {
+      win.focused = false;
+      events.emit("minimize");
+    },
+    // a shown window is not necessarily the focused one
+    show() {
+      events.emit("show");
+    },
+  };
+  return win;
+}
+
+function makeContents() {
+  const contents = Object.assign(emitter(), {
+    sent: [],
+    send(channel, payload) {
+      this.sent.push({ channel, payload });
+    },
+    isDestroyed() {
+      return Boolean(this.destroyed);
+    },
+    destroyed: false,
+    window: undefined,
+    mainFrame: null,
+  });
+  contents.mainFrame = contents;
+  return contents;
+}
+
+const eventsOf = (contents) =>
+  contents.sent
+    .filter((e) => e.channel === "voiceKeys:event")
+    .map((e) => e.payload);
+
+const statusOf = (contents) =>
+  contents.sent.filter((e) => e.channel === "voiceKeys:status").at(-1)?.payload;
+
+const listenersOf = (win) =>
+  FOCUS_EVENTS.map((name) => win.listenerCount(name));
+
+const handlers = new Map();
+
+globalThis.__STOAT_STUB__ = {
+  electron: {
+    app: { whenReady: () => Promise.resolve() },
+    BrowserWindow: {
+      fromWebContents: (contents) => contents.window ?? undefined,
+    },
+    globalShortcut: { register: () => true, unregister: () => true },
+    ipcMain: {
+      handle: (name, fn) => handlers.set(name, fn),
+    },
+    powerMonitor: { on() {}, off() {} },
+    shell: { openExternal: async () => {} },
+    systemPreferences: { isTrustedAccessibilityClient: () => true },
+  },
+  uiohook: {
+    events: {},
+    started: false,
+    stopCount: 0,
+    on(name, fn) {
+      (this.events[name] ??= []).push(fn);
+    },
+    start() {
+      this.started = true;
+    },
+    stop() {
+      this.stopCount += 1;
+    },
+  },
+};
+
+const stub = globalThis.__STOAT_STUB__.uiohook;
+
+const setBindings = (contents, binds) =>
+  handlers.get("voiceKeys:setBindings")(
+    { sender: contents, senderFrame: contents },
+    binds,
+  );
+
+const keydown = (keycode) => {
+  for (const fn of stub.events.keydown ?? []) fn({ keycode });
+};
+
+const keyup = (keycode) => {
+  for (const fn of stub.events.keyup ?? []) fn({ keycode });
+};
+
+// --- bundle the module under test ------------------------------------------------
+
+function stubPlugin() {
+  const stubs = {
+    "stub:electron": `const e = globalThis.__STOAT_STUB__.electron;
+export const app = e.app;
+export const BrowserWindow = e.BrowserWindow;
+export const globalShortcut = e.globalShortcut;
+export const ipcMain = e.ipcMain;
+export const powerMonitor = e.powerMonitor;
+export const shell = e.shell;
+export const systemPreferences = e.systemPreferences;
+`,
+    "stub:virtualMic": `export const isWayland = false;
+export const startVirtualMic = async () => {};
+`,
+    "stub:dbus": `export const variantValue = (type, value) => [type, value];
+`,
+    "stub:uiohook": `export const uIOhook = globalThis.__STOAT_STUB__.uiohook;
+`,
+  };
+  return {
+    name: "stoat-voicekeys-stubs",
+    setup(build) {
+      build.onResolve({ filter: /^electron$/ }, () => ({
+        namespace: "stub",
+        path: "stub:electron",
+      }));
+      build.onResolve({ filter: /^\.\.\/virtualMic(\.ts)?$/ }, () => ({
+        namespace: "stub",
+        path: "stub:virtualMic",
+      }));
+      build.onResolve({ filter: /^dbus-native$/ }, () => ({
+        namespace: "stub",
+        path: "stub:dbus",
+      }));
+      build.onResolve({ filter: /^uiohook-napi$/ }, () => ({
+        namespace: "stub",
+        path: "stub:uiohook",
+      }));
+      build.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({
+        contents: stubs[args.path],
+        loader: "js",
+      }));
+    },
+  };
+}
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: `import * as voiceKeys from "./voiceKeys/index";
+export const mod = voiceKeys;
+`,
+    resolveDir: path.join(repoRoot, "src/native"),
+  },
+  bundle: true,
+  format: "esm",
+  write: false,
+  platform: "node",
+  target: "node20",
+  plugins: [stubPlugin()],
+});
+const { mod } = await import(
+  "data:text/javascript;base64," +
+    Buffer.from(outputFiles[0].text).toString("base64")
+);
+
+// --- 1. a focused window delivers presses and releases ---------------------------
+
+const winA = makeWindow();
+winA.focused = true;
+const a = makeContents();
+a.window = winA;
+{
+  await setBindings(a, BINDS);
+  is("s1: uiohook backend", statusOf(a).backend, "uiohook");
+  is("s1: active actions", statusOf(a).active, [
+    "voice_push_to_talk",
+    "voice_toggle_mute",
+  ]);
+  is("s1: hook started", stub.started, true);
+  keydown(CTRL);
+  keyup(CTRL);
+  keydown(M);
+  keyup(M);
+  is("s1: focused delivers press and release", eventsOf(a), [
+    ev("voice_push_to_talk", true),
+    ev("voice_push_to_talk", false),
+    ev("voice_toggle_mute", true),
+    ev("voice_toggle_mute", false),
+  ]);
+}
+
+// --- 2. blur suppresses until refocus -----------------------------------------------
+
+{
+  winA.blur();
+  keydown(M);
+  keyup(M);
+  is("s2: unfocused press and release dropped", eventsOf(a).length, 4);
+  winA.focus();
+  keydown(M);
+  keyup(M);
+  is("s2: refocus delivers", eventsOf(a).slice(4), [
+    ev("voice_toggle_mute", true),
+    ev("voice_toggle_mute", false),
+  ]);
+}
+
+// --- 3. blur during a hold delivers the release once ------------------------------------
+
+{
+  keydown(CTRL);
+  is("s3: held press delivered", eventsOf(a).length, 7);
+  winA.blur();
+  is("s3: blur release delivered", eventsOf(a).length, 8);
+  is(
+    "s3: blur release is the ptt release",
+    eventsOf(a).at(-1),
+    ev("voice_push_to_talk", false),
+  );
+  keyup(CTRL);
+  is("s3: keyup after blur emits nothing", eventsOf(a).length, 8);
+  winA.focus();
+  keydown(CTRL);
+  keyup(CTRL);
+  is("s3: refocus pair", eventsOf(a).slice(8), [
+    ev("voice_push_to_talk", true),
+    ev("voice_push_to_talk", false),
+  ]);
+  winA.blur();
+  is("s3: idle blur emits nothing", eventsOf(a).length, 10);
+}
+
+// --- 4. a stale release after refocus is dropped -------------------------------------------
+
+{
+  keydown(M);
+  keyup(M);
+  is("s4: stale pair dropped", eventsOf(a).length, 10);
+  winA.focus();
+  keydown(M);
+  keyup(M);
+  is("s4: fresh pair after refocus", eventsOf(a).slice(10), [
+    ev("voice_toggle_mute", true),
+    ev("voice_toggle_mute", false),
+  ]);
+}
+
+// --- 5. a keyup after refocus is dropped --------------------------------------------------------
+
+{
+  winA.blur();
+  keydown(M);
+  winA.focus();
+  keyup(M);
+  is("s5: keyup after refocus dropped", eventsOf(a).length, 12);
+}
+
+// --- 6. status still goes out while unfocused --------------------------------------------------
+
+{
+  const winB = makeWindow();
+  const b = makeContents();
+  b.window = winB;
+  await setBindings(b, BINDS);
+  is("s6: status while unfocused", statusOf(b).backend, "uiohook");
+  is("s6: active actions", statusOf(b).active, [
+    "voice_push_to_talk",
+    "voice_toggle_mute",
+  ]);
+  is("s6: no events", eventsOf(b).length, 0);
+}
+
+// --- 7. switching targets flushes the hold and detaches listeners --------------------------------
+
+{
+  const winC1 = makeWindow();
+  winC1.focused = true;
+  const c1 = makeContents();
+  c1.window = winC1;
+  await setBindings(c1, BINDS);
+  keydown(CTRL);
+  is("s7: hold delivered to first window", eventsOf(c1), [
+    ev("voice_push_to_talk", true),
+  ]);
+  const winC2 = makeWindow();
+  winC2.focused = true;
+  const c2 = makeContents();
+  c2.window = winC2;
+  await setBindings(c2, BINDS);
+  is("s7: target switch flushes the hold", eventsOf(c1), [
+    ev("voice_push_to_talk", true),
+    ev("voice_push_to_talk", false),
+  ]);
+  is("s7: old window detached", listenersOf(winC1), [0, 0, 0, 0, 0]);
+  keydown(M);
+  winC2.blur();
+  winC2.focus();
+  keyup(M);
+  is("s7: new window gated", eventsOf(c2), [
+    ev("voice_toggle_mute", true),
+    ev("voice_toggle_mute", false),
+  ]);
+}
+
+// --- 8. window destruction drops the flush release and detaches -----------------------------------
+
+{
+  const winD = makeWindow();
+  winD.focused = true;
+  const d = makeContents();
+  d.window = winD;
+  await setBindings(d, BINDS);
+  keydown(CTRL);
+  is("s8: hold delivered before destroy", eventsOf(d), [
+    ev("voice_push_to_talk", true),
+  ]);
+  d.destroyed = true;
+  d.emit("destroyed");
+  is("s8: destroy flush dropped", eventsOf(d).length, 1);
+  is("s8: destroyed window detached", listenersOf(winD), [0, 0, 0, 0, 0]);
+}
+
+// a fresh target after the destroyed one, which scenario 9 then tears down
+const winE = makeWindow();
+winE.focused = true;
+const e = makeContents();
+e.window = winE;
+await setBindings(e, BINDS);
+keydown(M);
+keyup(M);
+is("s8: new target works", eventsOf(e), [
+  ev("voice_toggle_mute", true),
+  ev("voice_toggle_mute", false),
+]);
+
+// --- 9. destroyVoiceKeys detaches and stops ----------------------------------------------------------------
+
+{
+  await mod.destroyVoiceKeys();
+  is("s9: window detached", listenersOf(winE), [0, 0, 0, 0, 0]);
+  is("s9: hook stopped", stub.stopCount > 0, true);
+  is("s9: status off", statusOf(e).backend, "off");
+  is("s9: no active actions", statusOf(e).active, []);
+}
+
+// --- 10. blur with nothing held emits nothing ---------------------------------------------------------------
+
+{
+  const winF = makeWindow();
+  winF.focused = true;
+  const f = makeContents();
+  f.window = winF;
+  await setBindings(f, BINDS);
+  winF.blur();
+  is("s10: blur with nothing held emits nothing", eventsOf(f).length, 0);
+}
+
+// --- 11. hide/show without focus -----------------------------------------------------------------------------
+
+{
+  const winG = makeWindow();
+  winG.focus();
+  const g = makeContents();
+  g.window = winG;
+  await setBindings(g, BINDS);
+  winG.hide();
+  keydown(M);
+  winG.show();
+  keyup(M);
+  is("s11: hidden window drops pair", eventsOf(g).length, 0);
+  winG.focus();
+  keydown(M);
+  keyup(M);
+  is("s11: refocus delivers", eventsOf(g), [
+    ev("voice_toggle_mute", true),
+    ev("voice_toggle_mute", false),
+  ]);
+}
+
+console.log(`voicekeys-focus: ${checks} checks OK`);

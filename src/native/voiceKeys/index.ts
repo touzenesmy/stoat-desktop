@@ -1,5 +1,6 @@
 import {
   type WebContents,
+  BrowserWindow,
   app,
   ipcMain,
   powerMonitor,
@@ -13,6 +14,7 @@ import { hasHoldBinds, pickBackend } from "./backend.ts";
 import { PortalBackend, gnomeRepeat } from "./backends/portal.ts";
 import { ShortcutsBackend } from "./backends/shortcuts.ts";
 import { UiohookBackend } from "./backends/uiohook.ts";
+import { FocusGate } from "./focus.ts";
 import {
   type VoiceKeyAction,
   type VoiceKeyBackend,
@@ -47,8 +49,12 @@ let generation = 0;
 let askedPermission = false;
 let permissionPoll: NodeJS.Timeout | undefined;
 
+/** Gates voice events on the focus of the target window */
+const gate = new FocusGate();
+
 /** Send a pressed/released event to the window */
 const send = (event: VoiceKeyEvent) => {
+  if (!gate.filter(event)) return;
   if (target && !target.isDestroyed()) target.send("voiceKeys:event", event);
 };
 
@@ -244,14 +250,59 @@ function sanitise(input: unknown): VoiceKeyBindings {
   return out;
 }
 
+// the window the target lives in, so its focus can gate the events
+let focusWindow: BrowserWindow | undefined;
+
+const onFocus = () => gate.focus();
+
+/** Focus left the window, so let go of whatever was held */
+const loseFocus = () => {
+  gate.blur();
+  current?.releaseHeld();
+};
+
+/** A shown window is not necessarily the focused one */
+const onShow = () => {
+  if (focusWindow?.isFocused()) gate.focus();
+};
+
+/** Track the given window's focus, forgetting the previous one */
+function trackWindow(win: BrowserWindow | undefined) {
+  if (focusWindow) {
+    focusWindow.off("focus", onFocus);
+    focusWindow.off("blur", loseFocus);
+    focusWindow.off("hide", loseFocus);
+    focusWindow.off("minimize", loseFocus);
+    focusWindow.off("show", onShow);
+  }
+  focusWindow = win;
+  if (win) {
+    win.on("focus", onFocus);
+    win.on("blur", loseFocus);
+    win.on("hide", loseFocus);
+    win.on("minimize", loseFocus);
+    win.on("show", onShow);
+    if (win.isFocused()) gate.focus();
+  } else {
+    gate.reset();
+  }
+}
+
 /** Send events to this window, and stop when it reloads or closes */
 function watchTarget(contents: WebContents) {
   if (target === contents) return;
+  if (target) {
+    // the old window won't receive more events, so let go of what it held
+    loseFocus();
+  }
   target = contents;
+  trackWindow(BrowserWindow.fromWebContents(contents) ?? undefined);
 
   // a reload or crash leaves nobody to send events to, so stop listening
   const clear = () => {
     if (target !== contents) return;
+    // the new renderer doesn't know what was held, so let it go
+    current?.releaseHeld();
     bindings = {};
     void update();
   };
@@ -260,6 +311,7 @@ function watchTarget(contents: WebContents) {
   contents.once("destroyed", () => {
     clear();
     if (target === contents) target = undefined;
+    trackWindow(undefined);
   });
 }
 
@@ -301,6 +353,7 @@ export async function destroyVoiceKeys() {
   await update();
   watchPermission(false);
   await stopCurrent();
+  trackWindow(undefined);
   powerMonitor.off("lock-screen", releaseHeld);
   powerMonitor.off("suspend", releaseHeld);
 }
