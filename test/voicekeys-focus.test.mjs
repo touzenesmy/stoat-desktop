@@ -11,8 +11,7 @@
 // are used. Focused input from Electron itself is unaffected and is inherently
 // focus-only.
 //
-// Scenarios: a focused window delivers presses and releases without starting
-// uiohook; blur suppresses until refocus; blur during a hold delivers the
+// Scenarios: a focused window delivers presses and releases; blur suppresses until refocus; blur during a hold delivers the
 // release once; a stale release after refocus is dropped; a keyup after refocus
 // is dropped; status still goes out while unfocused; switching targets flushes
 // the old window's hold and detaches its listeners; window destruction drops
@@ -168,26 +167,8 @@ globalThis.__STOAT_STUB__ = {
         if (i !== -1) list.splice(i, 1);
       },
     },
-    shell: { openExternal: async () => {} },
-    systemPreferences: { isTrustedAccessibilityClient: () => true },
-  },
-  uiohook: {
-    events: {},
-    started: false,
-    stopCount: 0,
-    on(name, fn) {
-      (this.events[name] ??= []).push(fn);
-    },
-    start() {
-      this.started = true;
-    },
-    stop() {
-      this.stopCount += 1;
-    },
   },
 };
-
-const stub = globalThis.__STOAT_STUB__.uiohook;
 
 let lastContents;
 const setBindings = (contents, binds) => {
@@ -221,18 +202,8 @@ function stubPlugin() {
     "stub:electron": `const e = globalThis.__STOAT_STUB__.electron;
 export const app = e.app;
 export const BrowserWindow = e.BrowserWindow;
-export const globalShortcut = e.globalShortcut;
 export const ipcMain = e.ipcMain;
 export const powerMonitor = e.powerMonitor;
-export const shell = e.shell;
-export const systemPreferences = e.systemPreferences;
-`,
-    "stub:virtualMic": `export const isWayland = false;
-export const startVirtualMic = async () => {};
-`,
-    "stub:dbus": `export const variantValue = (type, value) => [type, value];
-`,
-    "stub:uiohook": `export const uIOhook = globalThis.__STOAT_STUB__.uiohook;
 `,
   };
   return {
@@ -241,18 +212,6 @@ export const startVirtualMic = async () => {};
       build.onResolve({ filter: /^electron$/ }, () => ({
         namespace: "stub",
         path: "stub:electron",
-      }));
-      build.onResolve({ filter: /^\.\.\/virtualMic(\.ts)?$/ }, () => ({
-        namespace: "stub",
-        path: "stub:virtualMic",
-      }));
-      build.onResolve({ filter: /^dbus-native$/ }, () => ({
-        namespace: "stub",
-        path: "stub:dbus",
-      }));
-      build.onResolve({ filter: /^uiohook-napi$/ }, () => ({
-        namespace: "stub",
-        path: "stub:uiohook",
       }));
       build.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({
         contents: stubs[args.path],
@@ -294,7 +253,6 @@ a.window = winA;
     "voice_push_to_talk",
     "voice_toggle_mute",
   ]);
-  is("s1: uiohook not started", stub.started, false);
   keydown(CTRL);
   keyup(CTRL);
   keydown(M);

@@ -116,7 +116,7 @@ contextBridge.exposeInMainWorld("native", {
       ) as Promise<VoiceKeyStatus>,
     getStatus: () =>
       ipcRenderer.invoke("voiceKeys:getStatus") as Promise<VoiceKeyStatus>,
-    /** macOS: shows the Accessibility prompt, or opens settings if it was shown already */
+    /** Kept for the web bridge; focused input needs no OS permission */
     requestPermission: () =>
       ipcRenderer.invoke("voiceKeys:requestPermission") as Promise<boolean>,
     onEvent: (callback: (event: VoiceKeyEvent) => void) => {

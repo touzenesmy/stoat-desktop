@@ -34,8 +34,6 @@ export type VoiceKeyStatus = {
   backend: VoiceKeyBackend;
   /** actions that will actually fire right now */
   active: VoiceKeyAction[];
-  /** macOS Accessibility permission, undefined elsewhere */
-  permission?: "granted" | "denied";
   error?: string;
 };
 
