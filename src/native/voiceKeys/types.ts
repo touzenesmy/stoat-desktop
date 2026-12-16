@@ -25,6 +25,9 @@ export type VoiceKeyEvent = { action: VoiceKeyAction; pressed: boolean };
 
 /** How keys are being listened for */
 export type VoiceKeyBackend =
+  // focused window input (Electron before-input-event): real key down/up
+  // for every action while Stoat is focused
+  | "focused"
   // uiohook: real key down/up for every action
   | "uiohook"
   // Wayland: GlobalShortcuts portal for every action

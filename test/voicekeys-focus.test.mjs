@@ -1,17 +1,24 @@
 // Focus gating for voice keybinds (src/native/voiceKeys/index.ts): the module
-// is bundled by esbuild with electron / virtualMic / dbus-native / uiohook-napi
-// stubbed onto fakes, then setBindings() and the fake uiohook key events are
-// driven against fake windows that model focus — a press only reaches the
-// renderer while its window is focused, blur releases still deliver so the mic
-// never sticks, and stale releases from suppressed presses are dropped.
+// is bundled by esbuild with Electron stubbed onto fakes, then setBindings()
+// and Electron `before-input-event` presses are driven against fake windows
+// that model focus — a press only reaches the renderer while its window is
+// focused, blur releases still deliver so the mic never sticks, and stale
+// releases from suppressed presses are dropped.
 //
-// Scenarios: a focused window delivers presses and releases; blur suppresses
-// until refocus; blur during a hold delivers the release once; a stale release
-// after refocus is dropped; a keyup after refocus is dropped; status still goes
-// out while unfocused; switching targets flushes the old window's hold and
-// detaches its listeners; window destruction drops the flush release and
-// detaches; destroyVoiceKeys() detaches and stops the hook; blur with nothing
-// held emits nothing; and hide/show without focus keeps the gate closed.
+// Why before-input-event and not uiohook: on Windows, uiohook-napi stops
+// delivering key events while WebRTC holds the microphone and the Electron app
+// is focused (upstream issue #54 / #42), which is exactly while voice keybinds
+// are used. Focused input from Electron itself is unaffected and is inherently
+// focus-only.
+//
+// Scenarios: a focused window delivers presses and releases without starting
+// uiohook; blur suppresses until refocus; blur during a hold delivers the
+// release once; a stale release after refocus is dropped; a keyup after refocus
+// is dropped; status still goes out while unfocused; switching targets flushes
+// the old window's hold and detaches its listeners; window destruction drops
+// the flush release and detaches; destroyVoiceKeys() detaches; blur with
+// nothing held emits nothing; and hide/show without focus keeps the gate
+// closed.
 
 import { build } from "esbuild";
 import assert from "node:assert/strict";
@@ -27,8 +34,8 @@ const is = (label, actual, expected) => {
 };
 
 const ev = (action, pressed) => ({ action, pressed });
-const CTRL = 0x001d;
-const M = 0x0032;
+const CTRL = "ControlLeft";
+const M = "KeyM";
 const BINDS = {
   voice_push_to_talk: ["ControlLeft"],
   voice_toggle_mute: ["KeyM"],
@@ -171,18 +178,29 @@ globalThis.__STOAT_STUB__ = {
 
 const stub = globalThis.__STOAT_STUB__.uiohook;
 
-const setBindings = (contents, binds) =>
-  handlers.get("voiceKeys:setBindings")(
+let lastContents;
+const setBindings = (contents, binds) => {
+  lastContents = contents;
+  return handlers.get("voiceKeys:setBindings")(
     { sender: contents, senderFrame: contents },
     binds,
   );
-
-const keydown = (keycode) => {
-  for (const fn of stub.events.keydown ?? []) fn({ keycode });
 };
 
-const keyup = (keycode) => {
-  for (const fn of stub.events.keyup ?? []) fn({ keycode });
+const keydown = (code, contents = lastContents) => {
+  contents.emit(
+    "before-input-event",
+    {},
+    { type: "keyDown", code, isAutoRepeat: false },
+  );
+};
+
+const keyup = (code, contents = lastContents) => {
+  contents.emit(
+    "before-input-event",
+    {},
+    { type: "keyUp", code, isAutoRepeat: false },
+  );
 };
 
 // --- bundle the module under test ------------------------------------------------
@@ -260,12 +278,12 @@ const a = makeContents();
 a.window = winA;
 {
   await setBindings(a, BINDS);
-  is("s1: uiohook backend", statusOf(a).backend, "uiohook");
+  is("s1: focused backend", statusOf(a).backend, "focused");
   is("s1: active actions", statusOf(a).active, [
     "voice_push_to_talk",
     "voice_toggle_mute",
   ]);
-  is("s1: hook started", stub.started, true);
+  is("s1: uiohook not started", stub.started, false);
   keydown(CTRL);
   keyup(CTRL);
   keydown(M);
@@ -351,7 +369,7 @@ a.window = winA;
   const b = makeContents();
   b.window = winB;
   await setBindings(b, BINDS);
-  is("s6: status while unfocused", statusOf(b).backend, "uiohook");
+  is("s6: status while unfocused", statusOf(b).backend, "focused");
   is("s6: active actions", statusOf(b).active, [
     "voice_push_to_talk",
     "voice_toggle_mute",
@@ -381,10 +399,13 @@ a.window = winA;
     ev("voice_push_to_talk", false),
   ]);
   is("s7: old window detached", listenersOf(winC1), [0, 0, 0, 0, 0]);
-  keydown(M);
+  is("s7: old input detached", c1.listenerCount("before-input-event"), 0);
+  keydown(M, c1);
+  is("s7: old contents ignored", eventsOf(c1).length, 2);
+  keydown(M, c2);
   winC2.blur();
   winC2.focus();
-  keyup(M);
+  keyup(M, c2);
   is("s7: new window gated", eventsOf(c2), [
     ev("voice_toggle_mute", true),
     ev("voice_toggle_mute", false),
@@ -427,7 +448,7 @@ is("s8: new target works", eventsOf(e), [
 {
   await mod.destroyVoiceKeys();
   is("s9: window detached", listenersOf(winE), [0, 0, 0, 0, 0]);
-  is("s9: hook stopped", stub.stopCount > 0, true);
+  is("s9: input detached", e.listenerCount("before-input-event"), 0);
   is("s9: status off", statusOf(e).backend, "off");
   is("s9: no active actions", statusOf(e).active, []);
 }
