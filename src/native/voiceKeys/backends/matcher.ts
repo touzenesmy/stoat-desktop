@@ -21,7 +21,7 @@ export class KeyMatcher {
 
   /** Swap binds, letting go of anything held under the old ones */
   setBindings(bindings: VoiceKeyBindings) {
-    this.releaseAll();
+    this.reset();
     this.binds = Object.entries(bindings)
       .map(([action, keys]) => [
         action as VoiceKeyAction,

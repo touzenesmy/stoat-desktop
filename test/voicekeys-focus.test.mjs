@@ -18,7 +18,8 @@
 // the old window's hold and detaches its listeners; window destruction drops
 // the flush release and detaches; destroyVoiceKeys() detaches; blur with
 // nothing held emits nothing; and hide/show without focus keeps the gate
-// closed.
+// closed; rawKeyDown/auto-repeat/char filtering; rebinding while held releases
+// the old hold; lock-screen and suspend release a held push-to-talk.
 
 import { build } from "esbuild";
 import assert from "node:assert/strict";
@@ -156,7 +157,17 @@ globalThis.__STOAT_STUB__ = {
     ipcMain: {
       handle: (name, fn) => handlers.set(name, fn),
     },
-    powerMonitor: { on() {}, off() {} },
+    powerMonitor: {
+      events: {},
+      on(name, fn) {
+        (this.events[name] ??= []).push(fn);
+      },
+      off(name, fn) {
+        const list = this.events[name] ?? [];
+        const i = list.indexOf(fn);
+        if (i !== -1) list.splice(i, 1);
+      },
+    },
     shell: { openExternal: async () => {} },
     systemPreferences: { isTrustedAccessibilityClient: () => true },
   },
@@ -412,6 +423,32 @@ a.window = winA;
   ]);
 }
 
+// --- 14. lock-screen and suspend release a held push-to-talk --------------------------------
+
+{
+  const winJ = makeWindow();
+  winJ.focused = true;
+  const j = makeContents();
+  j.window = winJ;
+  await setBindings(j, BINDS);
+  await Promise.resolve();
+  await Promise.resolve();
+  const power = globalThis.__STOAT_STUB__.electron.powerMonitor;
+  keydown(CTRL, j);
+  for (const fn of [...(power.events["lock-screen"] ?? [])]) fn();
+  is("s14: lock-screen releases the hold", eventsOf(j), [
+    ev("voice_push_to_talk", true),
+    ev("voice_push_to_talk", false),
+  ]);
+  keyup(CTRL, j);
+  keydown(CTRL, j);
+  for (const fn of [...(power.events.suspend ?? [])]) fn();
+  is("s14: suspend releases the hold", eventsOf(j).slice(2), [
+    ev("voice_push_to_talk", true),
+    ev("voice_push_to_talk", false),
+  ]);
+}
+
 // --- 8. window destruction drops the flush release and detaches -----------------------------------
 
 {
@@ -482,6 +519,67 @@ is("s8: new target works", eventsOf(e), [
   keydown(M);
   keyup(M);
   is("s11: refocus delivers", eventsOf(g), [
+    ev("voice_toggle_mute", true),
+    ev("voice_toggle_mute", false),
+  ]);
+}
+
+// --- 12. rawKeyDown, auto-repeat and char events ---------------------------------------------
+
+{
+  const winH = makeWindow();
+  winH.focused = true;
+  const h = makeContents();
+  h.window = winH;
+  await setBindings(h, BINDS);
+  const rawDown = (code, repeat = false) =>
+    h.emit(
+      "before-input-event",
+      {},
+      { type: "rawKeyDown", code, isAutoRepeat: repeat },
+    );
+  const rawUp = (code) =>
+    h.emit(
+      "before-input-event",
+      {},
+      { type: "rawKeyUp", code, isAutoRepeat: false },
+    );
+  rawDown(CTRL);
+  rawDown(CTRL, true);
+  h.emit(
+    "before-input-event",
+    {},
+    { type: "char", code: CTRL, isAutoRepeat: false },
+  );
+  rawUp(CTRL);
+  is("s12: rawKeyDown delivers one press, repeat/char ignored", eventsOf(h), [
+    ev("voice_push_to_talk", true),
+    ev("voice_push_to_talk", false),
+  ]);
+  winH.blur();
+}
+
+// --- 13. rebinding while a key is held releases the old action -------------------------------
+
+{
+  const winI = makeWindow();
+  winI.focused = true;
+  const i = makeContents();
+  i.window = winI;
+  await setBindings(i, BINDS);
+  keydown(CTRL, i);
+  is("s13: old hold pressed", eventsOf(i), [ev("voice_push_to_talk", true)]);
+  await setBindings(i, { voice_toggle_mute: ["KeyD"] });
+  is("s13: rebind releases the old hold", eventsOf(i), [
+    ev("voice_push_to_talk", true),
+    ev("voice_push_to_talk", false),
+  ]);
+  keydown(M, i);
+  keyup(M, i);
+  is("s13: old bind no longer fires", eventsOf(i).length, 2);
+  keydown("KeyD", i);
+  keyup("KeyD", i);
+  is("s13: new bind works", eventsOf(i).slice(2), [
     ev("voice_toggle_mute", true),
     ev("voice_toggle_mute", false),
   ]);
