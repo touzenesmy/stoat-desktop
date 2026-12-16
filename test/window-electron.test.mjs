@@ -16,7 +16,9 @@
 // state keeps normal bounds while maximised; startup applies the saved bounds
 // and maximises only when the state says so; a window created hidden stays
 // hidden and the focus paths apply the saved maximised state after showing it;
-// a closed window is recreated; and the quit guard stops both focus paths.
+// a closed window is recreated; and the quit guard stops both focus paths. The
+// main window is created with background throttling disabled and its remaining
+// webPreferences kept as configured.
 
 import { build } from "esbuild";
 import assert from "node:assert/strict";
@@ -426,6 +428,20 @@ windowMod.createMainWindow();
   is("maximized focus: still maximised", w.maximized, true);
   is("maximized focus: shown", w.shown, true);
   is("maximized focus: focused", w.focused, true);
+  is(
+    "main window: background throttling disabled",
+    w.options.webPreferences.backgroundThrottling,
+    false,
+  );
+  is(
+    "main window: other webPreferences kept",
+    [
+      w.options.webPreferences.contextIsolation,
+      w.options.webPreferences.nodeIntegration,
+      w.options.webPreferences.spellcheck,
+    ],
+    [true, false, true],
+  );
 }
 
 // --- 2. focusMainWindow on a normal window ------------------------------------------

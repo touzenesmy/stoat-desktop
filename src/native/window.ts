@@ -82,6 +82,9 @@ export function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: true,
+      // renderer timers (AFK activity report, deafen re-report, reconnect
+      // ladder, sound gate) keep their real rate while minimized/occluded
+      backgroundThrottling: false,
     },
   });
 
