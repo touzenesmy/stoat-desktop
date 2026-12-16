@@ -117,8 +117,9 @@ function trackWindow(win: BrowserWindow | undefined) {
   }
 }
 
-// removes the before-input-event listener from the current target
+// removes listeners from the current target
 let inputDetach: (() => void) | undefined;
+let targetDetach: (() => void) | undefined;
 
 /** Send events to this window, and stop when it reloads or closes */
 function watchTarget(contents: WebContents) {
@@ -127,6 +128,7 @@ function watchTarget(contents: WebContents) {
     // the old window won't receive more events, so let go of what it held
     loseFocus();
     inputDetach?.();
+    targetDetach?.();
   }
   target = contents;
   trackWindow(BrowserWindow.fromWebContents(contents) ?? undefined);
@@ -159,13 +161,21 @@ function watchTarget(contents: WebContents) {
   };
   contents.on("did-navigate", clear);
   contents.on("render-process-gone", clear);
-  contents.once("destroyed", () => {
+  const onDestroyed = () => {
     clear();
     inputDetach?.();
     inputDetach = undefined;
+    targetDetach?.();
+    targetDetach = undefined;
     if (target === contents) target = undefined;
     trackWindow(undefined);
-  });
+  };
+  contents.once("destroyed", onDestroyed);
+  targetDetach = () => {
+    contents.off("did-navigate", clear);
+    contents.off("render-process-gone", clear);
+    contents.off("destroyed", onDestroyed);
+  };
 }
 
 ipcMain.handle("voiceKeys:setBindings", (event, input: unknown) => {
@@ -179,6 +189,7 @@ ipcMain.handle("voiceKeys:setBindings", (event, input: unknown) => {
 
 ipcMain.handle("voiceKeys:getStatus", () => status);
 
+// focused input needs no OS permission, but the web bridge still asks
 ipcMain.handle("voiceKeys:requestPermission", async () => true);
 
 /** Stop everything before quitting */
@@ -188,6 +199,8 @@ export async function destroyVoiceKeys() {
   await update();
   inputDetach?.();
   inputDetach = undefined;
+  targetDetach?.();
+  targetDetach = undefined;
   trackWindow(undefined);
   powerMonitor.off("lock-screen", releaseHeld);
   powerMonitor.off("suspend", releaseHeld);

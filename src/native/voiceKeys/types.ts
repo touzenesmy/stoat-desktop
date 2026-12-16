@@ -27,14 +27,7 @@ export type VoiceKeyEvent = { action: VoiceKeyAction; pressed: boolean };
 export type VoiceKeyBackend =
   // focused window input (Electron before-input-event): real key down/up
   // for every action while Stoat is focused
-  | "focused"
-  // uiohook: real key down/up for every action
-  | "uiohook"
-  // Wayland: GlobalShortcuts portal for every action
-  | "portal"
-  // globalShortcut only, so toggles work but hold actions don't
-  | "shortcuts"
-  | "off";
+  "focused" | "off";
 
 /** What the desktop is doing with the binds, sent to the renderer */
 export type VoiceKeyStatus = {
@@ -51,21 +44,3 @@ export const isHoldAction = (
   action: VoiceKeyAction,
 ): action is VoiceKeyHoldAction =>
   (HOLD_ACTIONS as readonly string[]).includes(action);
-
-/**
- * The shared interface between all backends.
- */
-export interface VoiceKeyBackendImpl {
-  readonly name: Exclude<VoiceKeyBackend, "off">;
-  /**
-   * Start listening, and report the actions that will actually fire.
-   * Called again with new binds while running, without a stop in between
-   */
-  start(bindings: VoiceKeyBindings): Promise<VoiceKeyAction[]>;
-  /** What the user approved, for backends that ask them */
-  approval?(): Promise<VoiceKeyAction[] | undefined>;
-  /** Stop listening and let go of everything held */
-  stop(): Promise<void>;
-  /** Let go of anything held, e.g. when the screen locks */
-  releaseHeld(): void;
-}
