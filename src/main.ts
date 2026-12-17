@@ -37,6 +37,7 @@ import {
   createMainWindow,
   focusMainWindow,
   mainWindow,
+  quitApp,
 } from "./native/window";
 
 // In Flatpak, we have to update the temp dir to a shared directory across host and sandbox;
@@ -151,7 +152,12 @@ if (acquiredLock) {
             noLink: true,
           })
           .then(({ response }) => {
-            if (response === 0) app.quit();
+            // quitApp(), not app.quit(): the before-quit hold below swallows
+            // app.quit() while Squirrel is applying an update — the window hides
+            // and the quit waits for the install to settle. quitApp() closes the
+            // window first, so window-all-closed drives the quit and the hold
+            // only defers its final step instead of stranding a hidden window.
+            if (response === 0) quitApp();
           });
       });
 
