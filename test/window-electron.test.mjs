@@ -16,8 +16,10 @@
 // state keeps normal bounds while maximised; startup applies the saved bounds
 // and maximises only when the state says so; a window created hidden stays
 // hidden and the focus paths apply the saved maximised state after showing it;
-// a closed window is recreated; and the quit guard stops both focus paths. The
-// main window is created with background throttling disabled and its remaining
+// a closed window is recreated; the quit guard stops both focus paths; and the
+// popout:focusMain handler behind the pop-out's Return button shows, restores,
+// recreates (or, when quitting, leaves) the main window the same way. The main
+// window is created with background throttling disabled and its remaining
 // webPreferences kept as configured.
 
 import { build } from "esbuild";
@@ -668,17 +670,56 @@ windowMod.createMainWindow();
 
 // --- 11. Return from a popped-out stream asks the shell to focus the main window ------------
 
+const popoutFocus = ipcHandlers.get("popout:focusMain");
+
 reset();
 windowMod.createMainWindow();
 {
   const w = win();
   w.shown = false;
   w.focused = false;
-  const handler = ipcHandlers.get("popout:focusMain");
-  is("popout focus: handler registered", typeof handler, "function");
-  is("popout focus: returns true", handler ? handler() : false, true);
+  is("popout focus: handler registered", typeof popoutFocus, "function");
+  is("popout focus: returns true", popoutFocus(), true);
   is("popout focus: main window shown", w.shown, true);
   is("popout focus: main window focused", w.focused, true);
+}
+{
+  const w = win();
+  w.minimize();
+  w.focused = false;
+  is("popout focus (minimised): returns true", popoutFocus(), true);
+  is("popout focus (minimised): restored once", w.restoreCalls, 1);
+  is("popout focus (minimised): focused", w.focused, true);
+}
+{
+  const w = win();
+  w.close();
+  is("popout focus (destroyed): destroyed", w.destroyed, true);
+  is("popout focus (destroyed): returns true", popoutFocus(), true);
+  is("popout focus (destroyed): recreated", createdWindows.length, 2);
+  const w2 = win();
+  is("popout focus (destroyed): second window shown", w2.shown, true);
+  is("popout focus (destroyed): second window focused", w2.focused, true);
+}
+reset();
+switches.add("hidden");
+windowMod.createMainWindow();
+{
+  const w = win();
+  is("popout focus (hidden): created hidden", w.options.show, false);
+  is("popout focus (hidden): returns true", popoutFocus(), true);
+  is("popout focus (hidden): shown", w.shown, true);
+  is("popout focus (hidden): focused", w.focused, true);
+}
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  quitState.quitting = true;
+  w.shown = false;
+  is("popout focus (quitting): returns true", popoutFocus(), true);
+  is("popout focus (quitting): no new window", createdWindows.length, 1);
+  is("popout focus (quitting): not shown", w.shown, false);
 }
 
 // --- cleanup -------------------------------------------------------------------------------
