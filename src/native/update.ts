@@ -25,9 +25,12 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { BrowserWindow, app, autoUpdater, ipcMain, shell } from "electron";
+import { app, autoUpdater, BrowserWindow, ipcMain, shell } from "electron";
 
+import { config } from "./config";
+import { extractNupkg } from "./nupkg";
 import { beginQuit, cancelQuit } from "./quitState";
+import { cleanupRollbackLeftovers, commitRollbackStage } from "./rollback";
 import {
   hasErrorLine,
   lastSection,
@@ -38,12 +41,26 @@ import {
   reasonLine,
   squirrelLogIsOurs,
 } from "./squirrelLog";
-import { resolveFeedUrl } from "./updaterCore";
+import type { ReleaseEntry, UpdateChannel } from "./updaterCore";
+import {
+  channelFeedUrl,
+  downloadPackage,
+  fetchReleaseEntries,
+  latestRelease,
+  MAIN_UPDATE_FEED,
+  normalizeChannel,
+  releaseRelation,
+  resolveFeedUrl,
+} from "./updaterCore";
 
 // Self-hosted Squirrel feed: the directory that holds RELEASES and the newest
-// .nupkg (published from the same build that produced this app).
-export const UPDATE_FEED =
-  "https://discord.boukouro.com/stoat-assets/stoat-updates";
+// .nupkg (published from the same build that produced this app). The
+// prerelease channel publishes one level down, under `<feed>/prerelease`.
+export const UPDATE_FEED = MAIN_UPDATE_FEED;
+
+export function updateFeedFor(channel: UpdateChannel): string {
+  return channelFeedUrl(channel, UPDATE_FEED);
+}
 
 export type UpdatePhase =
   | "idle"
@@ -62,9 +79,17 @@ export interface UpdateState {
   latest?: string;
   /** one line from the Squirrel log / feed, for `failed` and `checkerror` */
   error?: string;
+  /** the feed channel the state was produced on */
+  channel?: UpdateChannel;
+  /** true while this is a staged rollback, not a Squirrel update */
+  rollback?: boolean;
 }
 
-let state: UpdateState = { phase: "idle", current: "" };
+let state: UpdateState = {
+  phase: "idle",
+  current: "",
+  channel: config.updateChannel,
+};
 let feedStarted = false;
 // Set when this build can update itself (Squirrel install with Update.exe).
 let updatesSupported = false;
@@ -75,6 +100,16 @@ export function canUpdate(): boolean {
 let restarting = false;
 let lastFeedError: string | undefined;
 let manualCheck = false;
+/** Bumped whenever the channel changes or a rollback starts: a fetch that
+ * carries a stale generation is discarded. */
+let channelGen = 0;
+/** A staged rollback waiting for the user's restart. */
+let pendingRollback: {
+  entry: ReleaseEntry;
+  stageDir: string;
+  nupkgPath: string;
+  stubPath: string;
+} | null = null;
 let installTimer: NodeJS.Timeout | undefined;
 let transientTimer: NodeJS.Timeout | undefined;
 let checkTimer: NodeJS.Timeout | undefined;
@@ -283,7 +318,8 @@ function lastSquirrelError(): string | undefined {
 
 /** Push the state to every window; the web patch re-renders from it. */
 function publish(next: UpdateState): void {
-  state = next;
+  // every state carries the channel it belongs to, unless the caller pinned one
+  state = { channel: config.updateChannel, ...next };
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     try {
@@ -327,6 +363,21 @@ export function isInstallingUpdate(): boolean {
   // only the download/apply phase: "installing" is the restart into an
   // already-installed build, where nothing is writing files
   return state.phase === "downloading";
+}
+
+/**
+ * A staged rollback owns the screen while it downloads and while its restart
+ * is pending. Squirrel's feed updater knows nothing about it, so its events
+ * and background checks must not replace those phases with feed state.
+ */
+function rollbackPending(): boolean {
+  return (
+    state.rollback === true &&
+    (state.phase === "downloading" ||
+      state.phase === "downloaded" ||
+      state.phase === "installing" ||
+      state.phase === "failed")
+  );
 }
 
 let onQuitReady: (() => void) | undefined;
@@ -553,14 +604,16 @@ function relaunchInstalled(target?: string): void {
 }
 
 /** Click on the button: restart into the new build (no confirmation). */
-export function restartForUpdate(): void {
-  if (state.phase === "downloaded") {
+export async function restartForUpdate(): Promise<void> {
+  if (state.phase === "downloaded" || state.phase === "failed") {
+    if (state.rollback && pendingRollback) {
+      // the older build is staged in a folder, not applied by Squirrel yet:
+      // commit it, and the restart below brings it up
+      await commitRollback();
+      return;
+    }
     // `update-downloaded` fires only after Squirrel applied the package, so the
     // build is already on disk and a restart is the whole job
-    relaunchInstalled(state.latest);
-    return;
-  }
-  if (state.phase === "failed") {
     relaunchInstalled(state.latest);
     return;
   }
@@ -568,8 +621,9 @@ export function restartForUpdate(): void {
 }
 
 /** Tray "Check for updates…": say something whatever the outcome. */
-export function checkNow(): void {
+export async function checkNow(): Promise<void> {
   if (state.phase === "downloaded" || state.phase === "installing") return;
+  if (rollbackPending()) return;
   const installed = pendingInstalled();
   if (installed) {
     publish({
@@ -581,6 +635,31 @@ export function checkNow(): void {
   }
   if (process.platform === "win32") {
     if (state.phase === "downloading") return;
+    // the feed answers first: a manual check is also the moment a rolled-back
+    // feed is noticed. A fetch error must not hide the manual check — the
+    // fall-through reports it exactly the way it does today.
+    let older: ReleaseEntry | null = null;
+    try {
+      const entries = await fetchReleaseEntries(resolveFeed());
+      const latest = latestRelease(entries);
+      if (
+        latest &&
+        releaseRelation(app.getVersion(), latest.version) === "rollback"
+      ) {
+        older = latest;
+      }
+    } catch (_) {
+      older = null;
+    }
+    if (older) {
+      void beginRollback(
+        older,
+        config.updateChannel,
+        resolveFeed(),
+        ++channelGen,
+      );
+      return;
+    }
     manualCheck = true;
     lastFeedError = undefined;
     publish({ phase: "checking", current: app.getVersion() });
@@ -600,10 +679,259 @@ export function checkNow(): void {
   // other platforms: nothing is published for them, so there is nothing to ask
 }
 
+// --- channels and staged rollback ----------------------------------------
+
+/** ~3s after startup: a feed whose newest package is older than the running
+ * build means this install should roll back. Best effort — the feed updater
+ * reports a dead feed on its own schedule. */
+function scheduleRollbackProbe(): void {
+  setTimeout(() => {
+    void probeRollback();
+  }, 3000);
+}
+
+async function probeRollback(): Promise<void> {
+  if (!updatesSupported) return;
+  if (
+    rollbackPending() ||
+    state.phase === "downloading" ||
+    state.phase === "downloaded" ||
+    state.phase === "installing"
+  ) {
+    return; // an update, or its restart, is already pending
+  }
+  let entries: ReleaseEntry[];
+  try {
+    entries = await fetchReleaseEntries(resolveFeed());
+  } catch (_) {
+    return;
+  }
+  const latest = latestRelease(entries);
+  if (!latest) return;
+  if (releaseRelation(app.getVersion(), latest.version) !== "rollback") {
+    return;
+  }
+  void beginRollback(latest, config.updateChannel, resolveFeed(), ++channelGen);
+}
+
+async function beginRollback(
+  target: ReleaseEntry,
+  channel: UpdateChannel,
+  feedUrl: string,
+  generation: number,
+): Promise<void> {
+  pendingRollback = null;
+  // no `latest` here: the pill reads "Downloading…" until staging finishes
+  publish({
+    phase: "downloading",
+    current: app.getVersion(),
+    channel,
+    rollback: true,
+  });
+  let stagePath: string | null = null;
+  try {
+    const root = installRoot();
+    if (!root) throw new Error("rollback: no install root next to the exe");
+    const downloadDir = path.join(app.getPath("userData"), "rollback-download");
+    const download = await downloadPackage({
+      url: `${feedUrl.replace(/\/+$/, "")}/${target.filename}`,
+      destDir: downloadDir,
+      filename: target.filename,
+      size: target.size,
+      sha1: target.sha1,
+    });
+    if (generation !== channelGen || config.updateChannel !== channel) {
+      // the channel moved underneath this download: nothing staged
+      await fs.promises.rm(download.path, { force: true }).catch(() => {});
+      return;
+    }
+    stagePath = path.join(root, `.stoat-rollback-app-${target.version}`);
+    await fs.promises.rm(stagePath, { recursive: true, force: true });
+    const stubPath = path.join(downloadDir, "stoat-desktop_ExecutionStub.exe");
+    await extractNupkg(download.path, stagePath, stubPath);
+    if (generation !== channelGen || config.updateChannel !== channel) {
+      await fs.promises
+        .rm(stagePath, { recursive: true, force: true })
+        .catch(() => {});
+      await fs.promises.rm(download.path, { force: true }).catch(() => {});
+      return;
+    }
+    pendingRollback = {
+      entry: target,
+      stageDir: stagePath,
+      nupkgPath: download.path,
+      stubPath,
+    };
+    publish({
+      phase: "downloaded",
+      current: app.getVersion(),
+      latest: target.version,
+      channel,
+      rollback: true,
+    });
+  } catch (e) {
+    const message = String(e).slice(0, 160);
+    console.warn("update: rollback staging failed —", message);
+    const staged = pendingRollback;
+    pendingRollback = null;
+    try {
+      if (staged) fs.rmSync(staged.stageDir, { recursive: true, force: true });
+      else if (stagePath)
+        fs.rmSync(stagePath, { recursive: true, force: true });
+    } catch (_) {
+      /* best effort */
+    }
+    publishTransient(
+      { phase: "checkerror", current: app.getVersion(), error: message },
+      10000,
+    );
+  }
+}
+
+/** The restart button on a staged rollback: swap the stage folder in, rewrite
+ * packages/RELEASES, then relaunch through Update.exe like any other update. */
+async function commitRollback(): Promise<void> {
+  const pending = pendingRollback;
+  if (!pending) return;
+  try {
+    commitRollbackStage({
+      rootDir: installRoot() ?? "",
+      stageDir: pending.stageDir,
+      entry: pending.entry,
+      nupkgPath: pending.nupkgPath,
+      stubPath: pending.stubPath,
+      stubName: path.basename(process.execPath),
+    });
+  } catch (e) {
+    // keep pendingRollback so the failed pill's Retry can finish an idempotent
+    // commit after the filesystem problem (locked file, disk full) is fixed
+    publish({
+      phase: "failed",
+      current: app.getVersion(),
+      latest: pending.entry.version,
+      rollback: true,
+      error: String(e).slice(0, 200),
+    });
+    return;
+  }
+  pendingRollback = null;
+  relaunchInstalled(pending.entry.version);
+}
+
+export interface SetChannelResult {
+  channel: UpdateChannel;
+  current: string;
+  latest?: string;
+  relation?: "same" | "upgrade" | "rollback" | "none" | "error";
+  error?: string;
+}
+
+export async function setChannel(raw: string): Promise<SetChannelResult> {
+  const next = normalizeChannel(raw);
+  const current = app.getVersion();
+  if (!updatesSupported) {
+    return {
+      channel: config.updateChannel,
+      current,
+      relation: "error",
+      error: "Updates are not supported on this build",
+    };
+  }
+  if (
+    state.phase === "downloading" ||
+    state.phase === "installing" ||
+    state.phase === "downloaded"
+  ) {
+    return {
+      channel: config.updateChannel,
+      current,
+      relation: "error",
+      error: "Finish the current update first",
+    };
+  }
+  if (next === config.updateChannel) {
+    return { channel: next, current, relation: "same" };
+  }
+  // the old channel's staging is stale: drop it before anything else
+  const stale = pendingRollback;
+  pendingRollback = null;
+  if (stale) {
+    try {
+      fs.rmSync(stale.stageDir, { recursive: true, force: true });
+    } catch (_) {
+      /* best effort */
+    }
+  }
+  const generation = ++channelGen;
+  config.updateChannel = next;
+  if (transientTimer) {
+    clearTimeout(transientTimer);
+    transientTimer = undefined;
+  }
+  if (checkTimer) {
+    clearTimeout(checkTimer);
+    checkTimer = undefined;
+  }
+  manualCheck = false;
+  lastFeedError = undefined;
+  try {
+    autoUpdater.setFeedURL({ url: resolveFeed() });
+  } catch (e) {
+    const message = String(e).slice(0, 160);
+    lastFeedError = message;
+    publishTransient({ phase: "checkerror", current, error: message }, 10000);
+    return { channel: next, current, relation: "error", error: message };
+  }
+  let entries: ReleaseEntry[];
+  try {
+    entries = await fetchReleaseEntries(resolveFeed());
+  } catch (e) {
+    const message = String(e).slice(0, 160);
+    lastFeedError = message;
+    publishTransient({ phase: "checkerror", current, error: message }, 10000);
+    return { channel: next, current, relation: "error", error: message };
+  }
+  const target = latestRelease(entries);
+  if (!target) return { channel: next, current, relation: "none" };
+  const relation = releaseRelation(current, target.version);
+  if (relation === "same") {
+    publishTransient({ phase: "uptodate", current, channel: next }, 6000);
+    return { channel: next, current, latest: target.version, relation };
+  }
+  if (relation === "upgrade") {
+    // the feed updater will pick the package up; say "checking" meanwhile
+    manualCheck = true;
+    publish({ phase: "checking", current, channel: next });
+    autoUpdater.checkForUpdates();
+    if (checkTimer) clearTimeout(checkTimer);
+    checkTimer = setTimeout(() => {
+      checkTimer = undefined;
+      if (!manualCheck) return;
+      manualCheck = false;
+      publish({ phase: "idle", current: app.getVersion() });
+    }, 30000);
+    return { channel: next, current, latest: target.version, relation };
+  }
+  void beginRollback(target, next, resolveFeed(), generation);
+  return {
+    channel: next,
+    current,
+    latest: target.version,
+    relation: "rollback",
+  };
+}
+
 export function registerUpdateIpc(): void {
   ipcMain.handle("update:openLog", () => openUpdateLog());
   ipcMain.handle("update:state", () => updateState());
   ipcMain.handle("update:restart", () => restartForUpdate());
+  ipcMain.handle("update:channel", () => ({
+    channel: normalizeChannel(config.updateChannel),
+    supported: updatesSupported,
+  }));
+  ipcMain.handle("update:setChannel", (_event, raw: unknown) =>
+    setChannel(String(raw ?? "")),
+  );
 }
 
 // --- Windows feed ---------------------------------------------------------
@@ -611,7 +939,7 @@ export function registerUpdateIpc(): void {
 function resolveFeed(): string {
   return resolveFeedUrl(
     app.commandLine.getSwitchValue("updater-feed"),
-    UPDATE_FEED,
+    updateFeedFor(config.updateChannel),
   );
 }
 
@@ -641,6 +969,16 @@ function startFeedUpdater(): void {
       return;
     }
     lastFeedError = message;
+    if (rollbackPending()) {
+      // the staged rollback owns the screen; keep its phases and record the
+      // feed failure in the tray only
+      try {
+        onChange?.();
+      } catch (_) {
+        /* best effort */
+      }
+      return;
+    }
     if (state.phase === "installing") {
       revertToFailed(`feed: ${message}`);
       return;
@@ -678,6 +1016,12 @@ function startFeedUpdater(): void {
   });
 
   autoUpdater.on("update-downloaded", (_ev, _notes, version) => {
+    // a staged rollback downloads its own package; Squirrel finishing one is
+    // not it
+    if (rollbackPending()) {
+      installSettled();
+      return;
+    }
     const latest = String(version || "").trim() || undefined;
     manualCheck = false;
     lastFeedError = undefined;
@@ -693,6 +1037,7 @@ function startFeedUpdater(): void {
   // "checking" timeout would quietly return the pill to idle mid-download, and a
   // second manual click would collide with the running Update.exe.
   autoUpdater.on("update-available", () => {
+    if (rollbackPending()) return;
     if (checkTimer) {
       clearTimeout(checkTimer);
       checkTimer = undefined;
@@ -707,6 +1052,7 @@ function startFeedUpdater(): void {
   autoUpdater.on("update-not-available", () => {
     // the feed answered: whatever failed before is over
     lastFeedError = undefined;
+    if (rollbackPending()) return;
     const installed = pendingInstalled();
     if (installed) {
       manualCheck = false;
@@ -735,7 +1081,8 @@ function startFeedUpdater(): void {
     if (
       state.phase === "installing" ||
       state.phase === "downloaded" ||
-      state.phase === "downloading" // one Update.exe at a time
+      state.phase === "downloading" || // one Update.exe at a time
+      rollbackPending()
     ) {
       return;
     }
@@ -774,6 +1121,16 @@ export function startUpdateChecks(onChangeCallback?: () => void): void {
     const root = installRoot();
     if (root && fs.existsSync(path.join(root, "Update.exe"))) {
       updatesSupported = true;
+      // a completed rollback leaves the older app dirs marked .not-finished for
+      // the root stub; the new build removes them once it is running
+      try {
+        cleanupRollbackLeftovers(
+          root,
+          path.basename(path.dirname(app.getPath("exe"))),
+        );
+      } catch (_) {
+        /* best effort */
+      }
       // Only a build that can act on the marker reconciles it: a zip copy shares
       // the profile folder, and reporting (then clearing) the installed app's
       // pending update there turned a red pill into an unhandled updater error.
@@ -783,6 +1140,7 @@ export function startUpdateChecks(onChangeCallback?: () => void): void {
         /* best effort */
       }
       startFeedUpdater();
+      scheduleRollbackProbe();
       return;
     }
     console.info(

@@ -74,6 +74,25 @@ export function resolveFeedUrl(
   return text.replace(/\/+$/, "");
 }
 
+// --- channels --------------------------------------------------------------
+
+export type UpdateChannel = "main" | "prerelease";
+
+export const MAIN_UPDATE_FEED =
+  "https://discord.boukouro.com/stoat-assets/stoat-updates";
+
+export function normalizeChannel(value: string): UpdateChannel {
+  return value === "prerelease" ? "prerelease" : "main";
+}
+
+export function channelFeedUrl(
+  channel: UpdateChannel,
+  mainFeed: string,
+): string {
+  const trimmed = mainFeed.replace(/\/+$/, "");
+  return channel === "prerelease" ? `${trimmed}/prerelease` : trimmed;
+}
+
 // --- RELEASES parsing ------------------------------------------------------
 
 export interface ReleaseEntry {
@@ -115,6 +134,31 @@ export function parseReleases(text: string): ReleaseEntry[] {
   return [...byName.values()];
 }
 
+/**
+ * GET `<feed>/RELEASES` and parse it. Aborts after `timeoutMs` (default 5000);
+ * a non-OK status throws `feed returned HTTP <status>`.
+ */
+export async function fetchReleaseEntries(
+  feedUrl: string,
+  options?: { fetchImpl?: typeof fetch; timeoutMs?: number },
+): Promise<ReleaseEntry[]> {
+  const url = `${feedUrl.replace(/\/+$/, "")}/RELEASES`;
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timeout = options?.timeoutMs ?? 5000;
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetchImpl(url, { signal: controller.signal });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`feed returned HTTP ${response.status}`);
+    }
+    return parseReleases(await response.text());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Numeric comparison of the first three semver components (tags may have `v`). */
 function parts(v: string): number[] {
   return String(v)
@@ -124,13 +168,40 @@ function parts(v: string): number[] {
     .map((n) => parseInt(n, 10) || 0);
 }
 
-export function isNewer(latest: string, current: string): boolean {
-  const a = parts(latest);
-  const b = parts(current);
+export function compareVersions(a: string, b: string): -1 | 0 | 1 {
+  const left = parts(a);
+  const right = parts(b);
   for (let i = 0; i < 3; i += 1) {
-    if (a[i] !== b[i]) return a[i] > b[i];
+    if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1;
   }
-  return false;
+  return 0;
+}
+
+export function isNewer(latest: string, current: string): boolean {
+  return compareVersions(latest, current) > 0;
+}
+
+/** Highest-version full package across the feed; ties keep the first seen. */
+export function latestRelease(entries: ReleaseEntry[]): ReleaseEntry | null {
+  let best: ReleaseEntry | null = null;
+  for (const entry of entries) {
+    if (!entry.version) continue;
+    if (/-delta\.nupkg$/.test(entry.filename)) continue;
+    if (!best || compareVersions(entry.version, best.version) > 0) {
+      best = entry;
+    }
+  }
+  return best;
+}
+
+export function releaseRelation(
+  current: string,
+  latest: string,
+): "same" | "upgrade" | "rollback" {
+  const cmp = compareVersions(latest, current);
+  if (cmp > 0) return "upgrade";
+  if (cmp < 0) return "rollback";
+  return "same";
 }
 
 /** Newest full package strictly newer than `current`, or null when up to date. */

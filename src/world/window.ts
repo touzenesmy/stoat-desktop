@@ -23,6 +23,8 @@ interface DesktopUpdateState {
   current: string;
   latest?: string;
   error?: string;
+  channel?: "main" | "prerelease";
+  rollback?: boolean;
 }
 
 // stoat:// links wait in the main process until the app is ready for them,
@@ -62,6 +64,19 @@ contextBridge.exposeInMainWorld("native", {
     },
     restart: () => ipcRenderer.invoke("update:restart"),
     openLog: () => ipcRenderer.invoke("update:openLog"),
+    channel: () =>
+      ipcRenderer.invoke("update:channel") as Promise<{
+        channel: "main" | "prerelease";
+        supported: boolean;
+      }>,
+    setChannel: (channel: "main" | "prerelease") =>
+      ipcRenderer.invoke("update:setChannel", channel) as Promise<{
+        channel: "main" | "prerelease";
+        current: string;
+        latest?: string;
+        relation?: "same" | "upgrade" | "rollback" | "none" | "error";
+        error?: string;
+      }>,
   },
 
   // fork: system idle time for the AFK reporter (see native/idle.ts). Only a

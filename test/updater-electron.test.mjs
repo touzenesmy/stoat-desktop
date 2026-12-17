@@ -163,7 +163,9 @@ const feedRequests = [];
 const feedSockets = new Set();
 const feedServer = http.createServer((req, res) => {
   feedRequests.push(req.url);
-  const url = req.url.startsWith("/feed/") ? req.url.slice(5) : req.url;
+  let url = req.url;
+  if (url.startsWith("/prerelease/")) url = url.slice("/prerelease".length);
+  if (url.startsWith("/feed/")) url = url.slice(5);
   if (feedState.mode === "down") {
     req.socket.destroy();
     return;
@@ -216,7 +218,7 @@ let checkCount = 0;
 const switches = new Set();
 const switchValues = new Map();
 const appState = { isPackaged: true, relaunchThrows: false };
-const stubConfig = { minimised: false };
+const stubConfig = { minimised: false, updateChannel: "main" };
 const installState = { mode: "downloaded", hook: null };
 
 function emitter() {
@@ -423,6 +425,12 @@ export const shell = e.shell ?? {};
   get startMinimisedToTray() {
     return Boolean(globalThis.__STOAT_STUB__.config.minimised);
   },
+  get updateChannel() {
+    return globalThis.__STOAT_STUB__.config.updateChannel || "main";
+  },
+  set updateChannel(value) {
+    globalThis.__STOAT_STUB__.config.updateChannel = value;
+  },
 };
 `,
     "stub:update": `export const UPDATE_FEED = globalThis.__STOAT_STUB__.updateFeed;
@@ -536,6 +544,7 @@ function resetFlow() {
   switches.clear();
   switchValues.clear();
   stubConfig.minimised = false;
+  stubConfig.updateChannel = "main";
   fs.rmSync(markerPath, { force: true });
   if (!fs.existsSync(updateExePath) && fs.existsSync(updateExeBak)) {
     fs.renameSync(updateExeBak, updateExePath);
@@ -1032,6 +1041,19 @@ resetFlow();
   clearAllIntervals();
 }
 
+resetFlow();
+{
+  const mod = await bundleUpdateModule();
+  stubConfig.updateChannel = "prerelease";
+  const before = feedUrls.length;
+  mod.startUpdateChecks();
+  is("background feed: prerelease channel", feedUrls.slice(before), [
+    `${mod.UPDATE_FEED}/prerelease`,
+  ]);
+  clearAllTimers();
+  clearAllIntervals();
+}
+
 // --- 10. async window close (Windows WM_CLOSE) --------------------------------
 
 // Windows close() posts WM_CLOSE and returns while the native window is still
@@ -1109,6 +1131,20 @@ resetFlow();
     { restored: false, minimized: true, focused: false },
   ]);
   is("async focus: outcome", outcome, "continue");
+  clearAllTimers();
+}
+
+// --- startup updater: prerelease channel -----------------------------------------------
+{
+  resetFlow();
+  feedState.mode = "uptodate";
+  stubConfig.updateChannel = "prerelease";
+  const { outcome, snap, extras } = await run();
+  is("startup channel: outcome", outcome, "continue");
+  is("startup channel: prerelease RELEASES requested", feedRequests.slice(snap.reqs), [
+    "/prerelease/RELEASES",
+  ]);
+  is("startup channel: no timers", extras, []);
   clearAllTimers();
 }
 

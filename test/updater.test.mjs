@@ -22,9 +22,16 @@ const { outputFiles } = await build({
   target: "node20",
 });
 const {
+  channelFeedUrl,
+  compareVersions,
   downloadPackage,
+  fetchReleaseEntries,
   isNewer,
+  latestRelease,
+  MAIN_UPDATE_FEED,
+  normalizeChannel,
   parseReleases,
+  releaseRelation,
   resolveFeedUrl,
   selectUpdate,
   startLocalFeed,
@@ -237,6 +244,178 @@ is(
   ),
   null,
 );
+
+// --- channels ------------------------------------------------------------------
+
+is(
+  "the main feed is the shared one",
+  MAIN_UPDATE_FEED,
+  "https://discord.boukouro.com/stoat-assets/stoat-updates",
+);
+is(
+  "the main channel keeps the feed as-is",
+  channelFeedUrl("main", feedDefault),
+  feedDefault,
+);
+is(
+  "the main channel trims trailing slashes",
+  channelFeedUrl("main", `${feedDefault}///`),
+  feedDefault,
+);
+is(
+  "the prerelease channel nests one level down",
+  channelFeedUrl("prerelease", feedDefault),
+  `${feedDefault}/prerelease`,
+);
+is(
+  "the prerelease channel trims the base first",
+  channelFeedUrl("prerelease", `${feedDefault}///`),
+  `${feedDefault}/prerelease`,
+);
+
+is(
+  "normalizeChannel passes prerelease",
+  normalizeChannel("prerelease"),
+  "prerelease",
+);
+is("normalizeChannel keeps main", normalizeChannel("main"), "main");
+is("normalizeChannel falls back to main", normalizeChannel("beta"), "main");
+is(
+  "normalizeChannel is case sensitive",
+  normalizeChannel("Prerelease"),
+  "main",
+);
+is("normalizeChannel falls back on empty", normalizeChannel(""), "main");
+
+// --- relations -----------------------------------------------------------------
+
+is(
+  "compareVersions sees 1.6.78 above 1.6.77",
+  compareVersions("1.6.78", "1.6.77"),
+  1,
+);
+is(
+  "compareVersions sees 1.6.78 below 1.6.79",
+  compareVersions("1.6.78", "1.6.79"),
+  -1,
+);
+is("compareVersions sees a tie", compareVersions("1.6.78", "1.6.78"), 0);
+
+is(
+  "releaseRelation reports an upgrade",
+  releaseRelation("1.6.77", "1.6.78"),
+  "upgrade",
+);
+is(
+  "releaseRelation reports a tie",
+  releaseRelation("1.6.77", "1.6.77"),
+  "same",
+);
+is(
+  "releaseRelation reports a rollback",
+  releaseRelation("1.6.79", "1.6.78"),
+  "rollback",
+);
+
+is(
+  "latestRelease picks the highest full package",
+  latestRelease(entries)?.version,
+  "1.6.79",
+);
+is("latestRelease of an empty feed is null", latestRelease([]), null);
+is(
+  "latestRelease skips entries without a version",
+  latestRelease(parseReleases(`${ONE} stoat-desktop-full.nupkg 1000\n`)),
+  null,
+);
+is(
+  "latestRelease skips delta packages even with a version",
+  latestRelease([
+    {
+      sha1: ONE,
+      filename: "stoat-desktop-1.6.79-delta.nupkg",
+      size: 10,
+      version: "1.6.79",
+    },
+    {
+      sha1: ONE,
+      filename: "stoat-desktop-1.6.78-full.nupkg",
+      size: 10,
+      version: "1.6.78",
+    },
+  ])?.version,
+  "1.6.78",
+);
+is(
+  "latestRelease ties keep the first seen",
+  latestRelease([
+    {
+      sha1: ONE,
+      filename: "stoat-desktop-1.6.79-full.nupkg",
+      size: 10,
+      version: "1.6.79",
+    },
+    {
+      sha1: ONE_UPPER,
+      filename: "stoat-desktop-1.6.79-full.nupkg",
+      size: 10,
+      version: "1.6.79",
+    },
+  ])?.sha1,
+  ONE,
+);
+
+// --- feed fetching -------------------------------------------------------------
+
+let feedApiStatus = 200;
+const feedApiBody = `${ONE} stoat-desktop-1.6.77-full.nupkg 1000\n${ONE} stoat-desktop-1.6.78-full.nupkg 2000\n`;
+const apiServer = await new Promise((resolve, reject) => {
+  const s = http.createServer((req, res) => {
+    if (req.url === "/stall/RELEASES") {
+      setTimeout(() => {
+        res.writeHead(200, { "Content-Length": 0 });
+        res.end("");
+      }, 400);
+      return;
+    }
+    if (req.url !== "/RELEASES") {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(feedApiStatus, {
+      "Content-Length": Buffer.byteLength(feedApiBody),
+    });
+    res.end(feedApiBody);
+  });
+  s.listen(0, "127.0.0.1", () => resolve(s));
+  s.on("error", reject);
+});
+const apiBase = `http://127.0.0.1:${apiServer.address().port}`;
+
+const fetched = await fetchReleaseEntries(apiBase);
+is(
+  "the feed fetch parses the body",
+  fetched.map((e) => e.version),
+  ["1.6.77", "1.6.78"],
+);
+is("the feed fetch keeps the sha1", fetched[0].sha1, ONE);
+
+feedApiStatus = 404;
+await rejects(
+  "a 404 feed throws",
+  fetchReleaseEntries(apiBase),
+  /feed returned HTTP 404/,
+);
+feedApiStatus = 200;
+
+await rejects(
+  "a stalled feed aborts on timeout",
+  fetchReleaseEntries(`${apiBase}/stall`, { timeoutMs: 50 }),
+  (err) => err?.name === "AbortError",
+);
+
+await apiServer.close();
 
 // --- downloads ----------------------------------------------------------------
 

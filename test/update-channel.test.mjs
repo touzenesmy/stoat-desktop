@@ -1,0 +1,366 @@
+// Update channel switching + staged rollback in src/native/update.ts.
+// Bundles the real module with electron/config/quitState stubbed and a local
+// HTTP feed, then drives setChannel()/restartForUpdate() through an upgrade, a
+// no-op same-channel call, and a rollback from 1.7.5 to a staged 1.7.4 package.
+
+import { build } from "esbuild";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+
+const repoRoot = process.cwd();
+let checks = 0;
+const is = (label, actual, expected) => {
+  assert.deepEqual(actual, expected, label);
+  checks += 1;
+};
+
+const tmpRoot = await fsp.mkdtemp(
+  path.join(os.tmpdir(), "update-channel-test-"),
+);
+const installRoot = path.join(tmpRoot, "install");
+const exePath = path.join(installRoot, "app-1.7.4", "stoat-desktop.exe");
+const updateExePath = path.join(installRoot, "Update.exe");
+const userDataDir = path.join(tmpRoot, "userdata");
+fs.mkdirSync(path.dirname(exePath), { recursive: true });
+fs.mkdirSync(userDataDir, { recursive: true });
+fs.writeFileSync(exePath, "MZ");
+fs.writeFileSync(updateExePath, "MZ");
+
+// --- tiny stored-ZIP .nupkg fixture -----------------------------------------
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k += 1)
+      crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function buildZip(entries) {
+  let offset = 0;
+  const parts = [];
+  const offsets = [];
+  for (const { name, data } of entries) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const raw = Buffer.from(data);
+    offsets.push(offset);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(0x0014, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(crc32(raw), 14);
+    local.writeUInt32LE(raw.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    parts.push(local, nameBuf, raw);
+    offset += local.length + nameBuf.length + raw.length;
+  }
+  const cdParts = [];
+  entries.forEach(({ name }, i) => {
+    const nameBuf = Buffer.from(name, "utf8");
+    const raw = Buffer.from(entries[i].data);
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x0201044, 0);
+    cd.writeUInt16LE(0x0014, 4);
+    cd.writeUInt16LE(0x0014, 6);
+    cd.writeUInt32LE(crc32(raw), 16);
+    cd.writeUInt32LE(raw.length, 20);
+    cd.writeUInt32LE(raw.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt32LE(offsets[i], 42);
+    cdParts.push(cd, nameBuf);
+  });
+  const cdSize = cdParts.reduce((n, b) => n + b.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x0605050, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(cdSize, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, ...cdParts, end]);
+}
+
+const pkgName = "Stoat-1.7.4-full.nupkg";
+const pkgBuf = buildZip([
+  { name: "lib/net45/resources/app.asar", data: "rollback app" },
+  { name: "lib/net45/stoat-desktop_ExecutionStub.exe", data: "stub 1.7.4" },
+]);
+const pkgSha = crypto.createHash("sha1").update(pkgBuf).digest("hex");
+const releases174 = `${pkgSha} ${pkgName} ${pkgBuf.length}\n`;
+const releases175 = `${"b".repeat(40)} Stoat-1.7.5-full.nupkg 999\n`;
+
+// --- local feed --------------------------------------------------------------
+let feedText = releases175;
+const requests = [];
+const server = http.createServer((req, res) => {
+  requests.push(req.url);
+  if (req.url === "/RELEASES") {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(feedText);
+    return;
+  }
+  if (req.url === `/${pkgName}`) {
+    res.writeHead(200, { "Content-Type": "application/octet-stream" });
+    res.end(pkgBuf);
+    return;
+  }
+  res.writeHead(404);
+  res.end("not found\n");
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const feedUrl = `http://127.0.0.1:${server.address().port}`;
+
+// --- fakes -------------------------------------------------------------------
+let appVersion = "1.7.4";
+let currentChannel = "main";
+const switchValues = new Map([["updater-feed", feedUrl]]);
+const feedUrls = [];
+const relaunches = [];
+const quits = [];
+let checkCount = 0;
+const ipcHandlers = new Map();
+const listeners = new Map();
+const emitter = {
+  on(name, fn) {
+    const list = listeners.get(name) ?? [];
+    list.push(fn);
+    listeners.set(name, list);
+  },
+  removeListener(name, fn) {
+    const list = listeners.get(name) ?? [];
+    listeners.set(
+      name,
+      list.filter((x) => x !== fn),
+    );
+  },
+};
+const autoUpdater = {
+  ...emitter,
+  setFeedURL(opts) {
+    feedUrls.push(opts.url);
+  },
+  checkForUpdates() {
+    checkCount += 1;
+  },
+};
+const appFake = {
+  getVersion: () => appVersion,
+  getPath: (name) =>
+    name === "exe" ? exePath : name === "userData" ? userDataDir : tmpRoot,
+  commandLine: { getSwitchValue: (k) => switchValues.get(k) || "" },
+  relaunch: (opts) => {
+    relaunches.push(opts);
+  },
+  quit: () => {
+    quits.push(1);
+  },
+  exit: () => {},
+  on: () => {},
+};
+
+const stubPlugin = {
+  name: "stubs",
+  setup(b) {
+    b.onResolve({ filter: /^electron$/ }, () => ({
+      path: "stub:electron",
+      namespace: "stub",
+    }));
+    b.onResolve({ filter: /^\.\/config$/ }, () => ({
+      path: "stub:config",
+      namespace: "stub",
+    }));
+    b.onResolve({ filter: /^\.\/quitState$/ }, () => ({
+      path: "stub:quit",
+      namespace: "stub",
+    }));
+    b.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({
+      loader: "js",
+      contents:
+        args.path === "stub:electron"
+          ? `export const app = globalThis.__S.app;
+export const autoUpdater = globalThis.__S.autoUpdater;
+export const BrowserWindow = { getAllWindows: () => [] };
+export const ipcMain = { handle: (n, f) => globalThis.__S.ipcHandlers.set(n, f) };
+export const shell = {};`
+          : args.path === "stub:config"
+            ? `export const config = {
+  get updateChannel() { return globalThis.__S.channel; },
+  set updateChannel(v) { globalThis.__S.channel = v; },
+};`
+            : `export const beginQuit = () => {};
+export const cancelQuit = () => {};`,
+    }));
+  },
+};
+globalThis.__S = {
+  app: appFake,
+  autoUpdater,
+  ipcHandlers,
+  get channel() {
+    return currentChannel;
+  },
+  set channel(v) {
+    currentChannel = v;
+  },
+};
+const realPlatform = process.platform;
+Object.defineProperty(process, "platform", {
+  value: realPlatform,
+  configurable: true,
+});
+const { outputFiles } = await build({
+  entryPoints: [path.join(repoRoot, "src/native/update.ts")],
+  bundle: true,
+  format: "esm",
+  write: false,
+  platform: "node",
+  target: "node20",
+  plugins: [stubPlugin],
+});
+Object.defineProperty(process, "platform", {
+  value: "win32",
+  configurable: true,
+});
+Object.defineProperty(process, "execPath", {
+  value: exePath,
+  configurable: true,
+});
+const mod = await import(
+  "data:text/javascript;base64," +
+    Buffer.from(outputFiles[0].text).toString("base64")
+);
+
+// --- run ---------------------------------------------------------------------
+mod.startUpdateChecks();
+is("feed configured at start", feedUrls.at(-1), feedUrl);
+
+let r = await mod.setChannel("prerelease");
+is(
+  "upgrade relation",
+  { channel: r.channel, latest: r.latest, relation: r.relation },
+  {
+    channel: "prerelease",
+    latest: "1.7.5",
+    relation: "upgrade",
+  },
+);
+is("config persisted to prerelease", currentChannel, "prerelease");
+is("autoUpdater check started for upgrade", checkCount > 0, true);
+is("state carries prerelease channel", mod.updateState().channel, "prerelease");
+
+r = await mod.setChannel("prerelease");
+is("same channel is a no-op", r.relation, "same");
+
+// now pretend we are running the prerelease 1.7.5 and switch back to main
+appVersion = "1.7.5";
+fs.mkdirSync(path.join(installRoot, "app-1.7.5"), { recursive: true });
+feedText = releases174;
+r = await mod.setChannel("main");
+is(
+  "rollback relation",
+  { channel: r.channel, latest: r.latest, relation: r.relation },
+  {
+    channel: "main",
+    latest: "1.7.4",
+    relation: "rollback",
+  },
+);
+is("config persisted to main", currentChannel, "main");
+
+let state = mod.updateState();
+for (
+  let i = 0;
+  i < 100 && !(state.phase === "downloaded" && state.rollback);
+  i += 1
+) {
+  await new Promise((res) => setTimeout(res, 50));
+  state = mod.updateState();
+}
+is(
+  "rollback reaches downloaded",
+  {
+    phase: state.phase,
+    latest: state.latest,
+    rollback: state.rollback,
+    channel: state.channel,
+  },
+  {
+    phase: "downloaded",
+    latest: "1.7.4",
+    rollback: true,
+    channel: "main",
+  },
+);
+
+const blocked = await mod.setChannel("prerelease");
+is(
+  "channel lock while rollback pending",
+  {
+    relation: blocked.relation,
+    error: blocked.error,
+  },
+  { relation: "error", error: "Finish the current update first" },
+);
+
+await mod.restartForUpdate();
+is("restart publishes installing", mod.updateState().phase, "installing");
+is(
+  "marker written for rollback target",
+  JSON.parse(
+    fs.readFileSync(path.join(userDataDir, "update-pending.json"), "utf8"),
+  ).to,
+  "1.7.4",
+);
+is(
+  "rolled-back app dir extracted",
+  fs.readFileSync(
+    path.join(installRoot, "app-1.7.4", "resources", "app.asar"),
+    "utf8",
+  ),
+  "rollback app",
+);
+is(
+  "old app dir marked not-finished",
+  fs.existsSync(path.join(installRoot, "app-1.7.5", ".not-finished")),
+  true,
+);
+is(
+  "root stub replaced",
+  fs.readFileSync(path.join(installRoot, "stoat-desktop.exe"), "utf8"),
+  "stub 1.7.4",
+);
+is(
+  "local RELEASES is the target line",
+  fs.readFileSync(path.join(installRoot, "packages", "RELEASES"), "utf8"),
+  releases174
+    .toUpperCase()
+    .replace("STOAT-", "Stoat-")
+    .replace("-FULL.NUPKG", "-full.nupkg"),
+);
+await new Promise((res) => setTimeout(res, 1400));
+is(
+  "relaunch goes through Update.exe",
+  {
+    execPath: relaunches.at(-1)?.execPath,
+    args: relaunches.at(-1)?.args,
+    quits: quits.length > 0,
+  },
+  {
+    execPath: updateExePath,
+    args: ["--processStart", "stoat-desktop.exe"],
+    quits: true,
+  },
+);
+
+for (const socket of []) socket.destroy();
+server.closeAllConnections?.();
+await new Promise((resolve) => server.close(resolve));
+fs.rmSync(tmpRoot, { recursive: true, force: true });
+console.log(`update-channel: ${checks} checks OK`);
+process.exit(0);

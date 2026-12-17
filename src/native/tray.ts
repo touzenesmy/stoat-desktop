@@ -4,6 +4,7 @@ import trayIconAsset from "../../assets/desktop/icon.png?asset";
 import macOsTrayIconAsset from "../../assets/desktop/iconTemplate.png?asset";
 import { version } from "../../package.json";
 
+import { config } from "./config";
 import {
   canUpdate,
   checkNow,
@@ -13,6 +14,7 @@ import {
   updateLastError,
   updateState,
 } from "./update";
+import { normalizeChannel } from "./updaterCore";
 import { focusMainWindow, mainWindow, quitApp, windowAlive } from "./window";
 
 // internal tray state
@@ -58,7 +60,11 @@ export function updateTrayMenu() {
         type: "submenu",
         submenu: Menu.buildFromTemplate([
           {
-            label: version,
+            label: `${version} (${
+              normalizeChannel(config.updateChannel) === "prerelease"
+                ? "Prerelease"
+                : "Main"
+            })`,
             type: "normal",
             enabled: false,
           },
@@ -72,7 +78,7 @@ export function updateTrayMenu() {
       ...(!canUpdate()
         ? []
         : (() => {
-            const { phase, latest } = updateState();
+            const { phase, latest, rollback } = updateState();
             if (phase === "installing")
               return [
                 {
@@ -92,7 +98,9 @@ export function updateTrayMenu() {
             if (phase === "downloaded")
               return [
                 {
-                  label: `Restart to update (${latest || "new version"})`,
+                  label: rollback
+                    ? `Restart to roll back (${latest || "new version"})`
+                    : `Restart to update (${latest || "new version"})`,
                   type: "normal" as const,
                   click: restartForUpdate,
                 },

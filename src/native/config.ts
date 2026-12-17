@@ -4,6 +4,8 @@ import { ipcMain } from "electron";
 import Store from "electron-store";
 
 import { destroyDiscordRpc, initDiscordRpc } from "./discordRpc";
+import type { UpdateChannel } from "./updaterCore";
+import { normalizeChannel } from "./updaterCore";
 import { mainWindow, windowAlive } from "./window";
 
 const schema = {
@@ -28,6 +30,10 @@ const schema = {
   discordRpc: {
     type: "boolean",
   } as JSONSchema.Boolean,
+  updateChannel: {
+    type: "string",
+    enum: ["main", "prerelease"],
+  } as JSONSchema.String,
   windowState: {
     type: "object",
     properties: {
@@ -60,6 +66,7 @@ const store = new Store<DesktopConfig>({
     spellchecker: true,
     hardwareAcceleration: true,
     discordRpc: true,
+    updateChannel: "main",
     windowState: {
       x: 0,
       y: 0,
@@ -83,6 +90,7 @@ class Config {
       spellchecker: this.spellchecker,
       hardwareAcceleration: this.hardwareAcceleration,
       discordRpc: this.discordRpc,
+      updateChannel: this.updateChannel,
       windowState: this.windowState,
     };
   }
@@ -196,6 +204,21 @@ class Config {
     (store as never as { set(k: string, value: boolean): void }).set(
       "discordRpc",
       value,
+    );
+
+    this.sync();
+  }
+
+  get updateChannel() {
+    return normalizeChannel(
+      (store as never as { get(k: string): string }).get("updateChannel"),
+    );
+  }
+
+  set updateChannel(value: UpdateChannel) {
+    (store as never as { set(k: string, value: string): void }).set(
+      "updateChannel",
+      normalizeChannel(value),
     );
 
     this.sync();

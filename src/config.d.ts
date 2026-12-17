@@ -6,6 +6,7 @@ declare type DesktopConfig = {
   spellchecker: boolean;
   hardwareAcceleration: boolean;
   discordRpc: boolean;
+  updateChannel: "main" | "prerelease";
   windowState: {
     x: number;
     y: number;

@@ -42,10 +42,12 @@ import type {
   UpdaterState,
 } from "./updaterCore";
 import {
+  channelFeedUrl,
   downloadPackage,
   FINAL_SUBS,
   isNewer,
   LAUNCHING_TITLE,
+  normalizeChannel,
   parseReleases,
   resolveFeedUrl,
   selectUpdate,
@@ -366,7 +368,7 @@ function startupUpdaterEligible(): boolean {
 function resolveFeed(): string {
   return resolveFeedUrl(
     app.commandLine.getSwitchValue("updater-feed"),
-    UPDATE_FEED,
+    channelFeedUrl(normalizeChannel(config.updateChannel), UPDATE_FEED),
   );
 }
 
