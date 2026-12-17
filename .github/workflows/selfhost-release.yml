@@ -98,12 +98,22 @@ jobs:
         shell: pwsh
         run: Get-ChildItem -Recurse out/make | Where-Object { -not $_.PSIsContainer } | Select-Object FullName, Length
 
+      - name: Release channel
+        id: channel
+        shell: pwsh
+        # a tag whose tree carries .github/prerelease is a Prerelease-channel
+        # candidate: GitHub marks it pre-release (never "Latest"), matching the
+        # prerelease feed directory the app selects.
+        run: |
+          if (Test-Path .github/prerelease) { "prerelease=true" >> $env:GITHUB_OUTPUT } else { "prerelease=false" >> $env:GITHUB_OUTPUT }
+
       - name: Publish release
         # The tag push that started us is the release; assets are the installer
         # and the Squirrel feed files. No secrets: GITHUB_TOKEN is automatic.
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           draft: false
+          prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
           generate_release_notes: true
           files: |
             out/make/squirrel.windows/x64/*.exe

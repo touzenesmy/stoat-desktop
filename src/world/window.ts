@@ -114,6 +114,12 @@ contextBridge.exposeInMainWorld("native", {
   screenPickerCallback: (idx: number, audio: boolean) =>
     ipcRenderer.send("screenPickerCallback", idx, audio),
 
+  // fork: pop-out screen-share windows. The renderer opens its own
+  // same-origin `stoat-popout-<sid>` about:blank window per stream and writes
+  // the MediaStreamTrack into it, so no IPC is needed — the shell only has to
+  // allow those windows and size them. Absent on older shells.
+  pip: { supported: true },
+
   isWayland: () => ipcRenderer.invoke("getIsWayland"),
   destroyVirtualMic: () => ipcRenderer.invoke("destroyVirtualMic"),
 

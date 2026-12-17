@@ -1,7 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { BrowserWindow, app, dialog, shell } from "electron";
+import {
+  type Display,
+  BrowserWindow,
+  app,
+  dialog,
+  screen,
+  shell,
+} from "electron";
 import started from "electron-squirrel-startup";
 
 import { initAutoLaunch } from "./native/autoLaunch";
@@ -16,6 +23,11 @@ import {
 import { initDiscordRpc } from "./native/discordRpc";
 import { isElevated } from "./native/elevation";
 import { registerIdleIpc } from "./native/idle";
+import {
+  isPopoutRequest,
+  parsePopoutFeatures,
+  popoutWindowOptions,
+} from "./native/popout";
 import { writeStartupLog } from "./native/startupLog";
 import { initTray, refreshTrayMenu } from "./native/tray";
 import {
@@ -85,6 +97,26 @@ const acquiredLock = !started && app.requestSingleInstanceLock();
 if (acquiredLock) {
   if (process.platform === "linux") {
     app.setDesktopName("chat.stoat.StoatDesktop");
+  }
+
+  /**
+   * The display a pop-out belongs to: the one the request named when it carried
+   * coordinates, otherwise the one the main window is on. Bounds are in DIPs,
+   * the unit `screen` reports.
+   */
+  function popoutDisplay(features: string): Display {
+    const parsed = parsePopoutFeatures(features);
+    if (parsed.x !== undefined && parsed.y !== undefined) {
+      return screen.getDisplayNearestPoint({ x: parsed.x, y: parsed.y });
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const bounds = mainWindow.getBounds();
+      return screen.getDisplayNearestPoint({
+        x: bounds.x + bounds.width / 2,
+        y: bounds.y + bounds.height / 2,
+      });
+    }
+    return screen.getPrimaryDisplay();
   }
 
   // facilitate stoat:// links
@@ -272,13 +304,40 @@ if (acquiredLock) {
       // "null" and the guard below would block it into a blank window. The
       // updater window loads exactly one data: URL and nothing navigates it.
       if (isUpdaterWindow(BrowserWindow.fromWebContents(contents))) return;
+      // a pop-out screen-share window is an about:blank document the renderer
+      // filled in itself: Chromium navigates it to about:blank while the opener
+      // finishes, and `new URL("about:blank").origin` is "null" like the updater
+      // window's, so the origin check below would blank it
+      if (navigationUrl === "about:blank") return;
       if (new URL(navigationUrl).origin !== BUILD_URL.origin) {
         event.preventDefault();
       }
     });
 
     // handle links externally
-    contents.setWindowOpenHandler(({ url }) => {
+    contents.setWindowOpenHandler((details) => {
+      const { url, frameName, features } = details;
+      // a pop-out screen-share window, opened by the main renderer for a stream
+      // it is already sharing: allow it, sized to the request. A pop-out of its
+      // own asks from a child webContents, so only the main window's requests
+      // are honoured.
+      if (
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        contents === mainWindow.webContents &&
+        isPopoutRequest(url, frameName, true)
+      ) {
+        const display = popoutDisplay(features);
+        return {
+          action: "allow",
+          outlivesOpener: false,
+          overrideBrowserWindowOptions: popoutWindowOptions(
+            features,
+            display.workArea,
+          ),
+        };
+      }
+
       if (
         url.startsWith("http:") ||
         url.startsWith("https:") ||

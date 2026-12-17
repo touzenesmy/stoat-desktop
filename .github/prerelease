@@ -1,0 +1,1 @@
+This tag is a Prerelease-channel candidate: the workflow publishes it as a GitHub pre-release and its nupkg/RELEASES belong in assets/stoat-updates/prerelease/. Remove this file for a Main release.

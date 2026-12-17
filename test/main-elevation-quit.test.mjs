@@ -379,6 +379,14 @@ const session = {
 };
 const desktopCapturer = { getSources: async () => [] };
 const shell = { openExternal() {} };
+const screen = {
+  getDisplayNearestPoint: () => ({
+    workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+  }),
+  getPrimaryDisplay: () => ({
+    workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+  }),
+};
 
 globalThis.__STOAT_STUB__ = {
   electron: {
@@ -390,6 +398,7 @@ globalThis.__STOAT_STUB__ = {
     dialog,
     ipcMain,
     nativeImage,
+    screen,
     session,
     shell,
   },
@@ -430,6 +439,7 @@ export const desktopCapturer = e.desktopCapturer;
 export const dialog = e.dialog;
 export const ipcMain = e.ipcMain;
 export const nativeImage = e.nativeImage;
+export const screen = e.screen;
 export const session = e.session;
 export const shell = e.shell;
 `,
