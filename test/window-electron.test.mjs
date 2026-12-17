@@ -257,7 +257,14 @@ class MenuItem {
   }
 }
 
-const ipcMain = { on() {}, once() {}, handle() {} };
+const ipcHandlers = new Map();
+const ipcMain = {
+  on() {},
+  once() {},
+  handle(name, fn) {
+    ipcHandlers.set(name, fn);
+  },
+};
 const nativeImage = {
   createFromDataURL: (dataUrl) => ({ dataUrl }),
 };
@@ -657,6 +664,21 @@ windowMod.createMainWindow();
     w.webContents.sent.includes("navigate"),
     true,
   );
+}
+
+// --- 11. Return from a popped-out stream asks the shell to focus the main window ------------
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  w.shown = false;
+  w.focused = false;
+  const handler = ipcHandlers.get("popout:focusMain");
+  is("popout focus: handler registered", typeof handler, "function");
+  is("popout focus: returns true", handler ? handler() : false, true);
+  is("popout focus: main window shown", w.shown, true);
+  is("popout focus: main window focused", w.focused, true);
 }
 
 // --- cleanup -------------------------------------------------------------------------------

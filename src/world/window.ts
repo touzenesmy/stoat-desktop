@@ -118,7 +118,10 @@ contextBridge.exposeInMainWorld("native", {
   // same-origin `stoat-popout-<sid>` about:blank window per stream and writes
   // the MediaStreamTrack into it, so no IPC is needed — the shell only has to
   // allow those windows and size them. Absent on older shells.
-  pip: { supported: true },
+  pip: {
+    supported: true,
+    focusMain: () => ipcRenderer.invoke("popout:focusMain") as Promise<boolean>,
+  },
 
   isWayland: () => ipcRenderer.invoke("getIsWayland"),
   destroyVirtualMic: () => ipcRenderer.invoke("destroyVirtualMic"),

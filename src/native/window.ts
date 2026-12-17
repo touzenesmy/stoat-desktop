@@ -363,6 +363,13 @@ ipcMain.on(
   () => mainWindow?.isDestroyed() === false && mainWindow.close(),
 );
 
+// Returning from a popped-out stream window: bring the main app back in front
+// (it may be hidden in the tray or behind the always-on-top popup).
+ipcMain.handle("popout:focusMain", () => {
+  focusMainWindow();
+  return true;
+});
+
 /**
  * Whether the main window exists and can still be touched. A BrowserWindow that
  * was closed stays truthy, so every use has to check `isDestroyed()` — calling a
