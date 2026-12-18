@@ -925,6 +925,7 @@ export function registerUpdateIpc(): void {
   ipcMain.handle("update:openLog", () => openUpdateLog());
   ipcMain.handle("update:state", () => updateState());
   ipcMain.handle("update:restart", () => restartForUpdate());
+  ipcMain.handle("update:check", () => checkNow());
   ipcMain.handle("update:channel", () => ({
     channel: normalizeChannel(config.updateChannel),
     supported: updatesSupported,
@@ -1090,18 +1091,20 @@ function startFeedUpdater(): void {
     autoUpdater.checkForUpdates();
   };
   setTimeout(check, 10000);
-  // every 15 minutes, not every 6 hours: waiting six hours looked like "no
-  // updates until you restart". A check is a small RELEASES request; the package
-  // is only downloaded when it is actually newer.
-  setInterval(check, 15 * 60 * 1000);
+  // every 5 minutes, not every 6 hours: waiting six hours looked like "no
+  // updates until you restart", and 15 minutes still left the app blind for a
+  // quarter of an hour at a time. A check is a small RELEASES request; the
+  // package is only downloaded when it is actually newer.
+  setInterval(check, 5 * 60 * 1000);
   // and when the window comes back to the foreground, so a long-running app
-  // notices a release shortly after you look at it — throttled, because every
-  // check starts Update.exe and appends to a log Squirrel never trims
+  // notices a release shortly after you look at it — throttled to once a
+  // minute, because every check starts Update.exe and appends to a log
+  // Squirrel never trims
   let lastFocusCheck = 0;
   try {
     app.on("browser-window-focus", () => {
       const now = Date.now();
-      if (now - lastFocusCheck < 5 * 60 * 1000) return;
+      if (now - lastFocusCheck < 60 * 1000) return;
       lastFocusCheck = now;
       check();
     });

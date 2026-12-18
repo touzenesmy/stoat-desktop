@@ -64,6 +64,7 @@ contextBridge.exposeInMainWorld("native", {
     },
     restart: () => ipcRenderer.invoke("update:restart"),
     openLog: () => ipcRenderer.invoke("update:openLog"),
+    check: () => ipcRenderer.invoke("update:check"),
     channel: () =>
       ipcRenderer.invoke("update:channel") as Promise<{
         channel: "main" | "prerelease";

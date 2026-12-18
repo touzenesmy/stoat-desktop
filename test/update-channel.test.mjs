@@ -135,6 +135,7 @@ const quits = [];
 let checkCount = 0;
 const ipcHandlers = new Map();
 const listeners = new Map();
+const appListeners = new Map();
 const emitter = {
   on(name, fn) {
     const list = listeners.get(name) ?? [];
@@ -170,7 +171,9 @@ const appFake = {
     quits.push(1);
   },
   exit: () => {},
-  on: () => {},
+  on: (name, fn) => {
+    appListeners.set(name, fn);
+  },
 };
 
 const stubPlugin = {
@@ -244,6 +247,22 @@ const mod = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].text).toString("base64")
 );
+
+const timers = [];
+const intervals = [];
+const realSetTimeout = globalThis.setTimeout;
+const realSetInterval = globalThis.setInterval;
+const realClearTimeout = globalThis.clearTimeout;
+globalThis.setTimeout = (fn, ms, ...rest) => {
+  const id = realSetTimeout(fn, ms, ...rest);
+  timers.push({ id, ms });
+  return id;
+};
+globalThis.setInterval = (fn, ms, ...rest) => {
+  const id = realSetInterval(fn, ms, ...rest);
+  intervals.push({ id, ms });
+  return id;
+};
 
 // --- run ---------------------------------------------------------------------
 mod.startUpdateChecks();
@@ -365,6 +384,68 @@ is(
     args: ["--processStart", "stoat-desktop.exe"],
     quits: true,
   },
+);
+
+// --- update:check --------------------------------------------------------------
+for (const t of timers) {
+  if (t.ms === 10000 || t.ms === 3000) realClearTimeout(t.id);
+}
+mod.registerUpdateIpc();
+is(
+  "the update:check handler is registered",
+  ipcHandlers.has("update:check"),
+  true,
+);
+const beforeInstalling = checkCount;
+await ipcHandlers.get("update:check")();
+is("update:check while installing is refused", checkCount, beforeInstalling);
+is(
+  "update:check while installing keeps the phase",
+  mod.updateState().phase,
+  "installing",
+);
+for (const fn of listeners.get("error") ?? []) fn(new Error("feed down"));
+is(
+  "feed error while installing reverts to failed",
+  mod.updateState().phase,
+  "failed",
+);
+feedText = releases175;
+await ipcHandlers.get("update:check")();
+is("update:check asks the feed updater", checkCount, beforeInstalling + 1);
+is("update:check publishes checking", mod.updateState().phase, "checking");
+const realDateNow = Date.now;
+let fakeNow = 1_700_000_000_000;
+Date.now = () => fakeNow;
+appListeners.get("browser-window-focus")();
+is("focus runs a check past the throttle window", checkCount, 3);
+fakeNow += 59 * 1000;
+appListeners.get("browser-window-focus")();
+is("focus throttle holds 59 seconds", checkCount, 3);
+fakeNow += 2 * 1000;
+appListeners.get("browser-window-focus")();
+is("focus throttle expires at 60 seconds", checkCount, 4);
+Date.now = realDateNow;
+for (const fn of listeners.get("update-available") ?? []) fn();
+is(
+  "update-available publishes downloading",
+  mod.updateState().phase,
+  "downloading",
+);
+await ipcHandlers.get("update:check")();
+is("update:check while downloading is refused", checkCount, 4);
+for (const fn of listeners.get("update-downloaded") ?? []) fn({}, {}, "1.7.5");
+is(
+  "update-downloaded publishes downloaded",
+  mod.updateState().phase,
+  "downloaded",
+);
+await ipcHandlers.get("update:check")();
+is("update:check while downloaded is refused", checkCount, 4);
+is(
+  "the feed updater checks every 5 minutes",
+  intervals.map((i) => i.ms),
+  [5 * 60 * 1000],
 );
 
 for (const socket of []) socket.destroy();
