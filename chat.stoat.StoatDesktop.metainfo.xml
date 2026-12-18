@@ -27,6 +27,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release date="2026-12-17" version="1.7.7">
+      <url type="details">https://github.com/stoatchat/for-desktop/releases/tag/v1.7.7</url>
+    </release>
     <release date="2026-12-17" version="1.7.6">
       <url type="details">https://github.com/stoatchat/for-desktop/releases/tag/v1.7.6</url>
     </release>

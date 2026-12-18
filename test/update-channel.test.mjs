@@ -66,7 +66,7 @@ function buildZip(entries) {
     const nameBuf = Buffer.from(name, "utf8");
     const raw = Buffer.from(entries[i].data);
     const cd = Buffer.alloc(46);
-    cd.writeUInt32LE(0x0201044, 0);
+    cd.writeUInt32LE(0x02014b50, 0);
     cd.writeUInt16LE(0x0014, 4);
     cd.writeUInt16LE(0x0014, 6);
     cd.writeUInt32LE(crc32(raw), 16);
@@ -78,7 +78,7 @@ function buildZip(entries) {
   });
   const cdSize = cdParts.reduce((n, b) => n + b.length, 0);
   const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x0605050, 0);
+  end.writeUInt32LE(0x06054b50, 0);
   end.writeUInt16LE(entries.length, 8);
   end.writeUInt16LE(entries.length, 10);
   end.writeUInt32LE(cdSize, 12);
@@ -91,6 +91,15 @@ const pkgBuf = buildZip([
   { name: "lib/net45/resources/app.asar", data: "rollback app" },
   { name: "lib/net45/stoat-desktop_ExecutionStub.exe", data: "stub 1.7.4" },
 ]);
+// Standard-signature regression: pin the fixture's PK signatures so a
+// malformed constant on either side of the builder/reader pair fails.
+const sigHex = (off) => pkgBuf.subarray(off, off + 4).toString("hex");
+const eocdOff = pkgBuf.length - 22;
+is(
+  "the fixture carries the standard local, central and EOCD signatures",
+  [sigHex(0), sigHex(pkgBuf.readUInt32LE(eocdOff + 16)), sigHex(eocdOff)],
+  ["504b0304", "504b0102", "504b0506"],
+);
 const pkgSha = crypto.createHash("sha1").update(pkgBuf).digest("hex");
 const releases174 = `${pkgSha} ${pkgName} ${pkgBuf.length}\n`;
 const releases175 = `${"b".repeat(40)} Stoat-1.7.5-full.nupkg 999\n`;

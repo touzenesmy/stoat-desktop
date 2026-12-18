@@ -17,11 +17,11 @@ import zlib from "node:zlib";
 
 // --- zip constants -----------------------------------------------------------
 
-const EOCD_SIG = 0x0605050; // "PK\x05\x06"
-const CENTRAL_SIG = 0x0201044; // "PK\x01\x02"
-const LOCAL_SIG = 0x04034b50; // "PK\x03\x04"
-const ZIP64_EOCDSIG = Buffer.from([0x50, 0x4b, 0x06, 0x06]); // "PK\x06\x06"
-const ZIP64_LOCATOR = Buffer.from([0x50, 0x4b, 0x06, 0x07]); // "PK\x06\x07"
+const EOCD_SIG = Buffer.from("PK\x05\x06").readUInt32LE(0);
+const CENTRAL_SIG = Buffer.from("PK\x01\x02").readUInt32LE(0);
+const LOCAL_SIG = Buffer.from("PK\x03\x04").readUInt32LE(0);
+const ZIP64_EOCDSIG = Buffer.from("PK\x06\x06").readUInt32LE(0);
+const ZIP64_LOCATOR = Buffer.from("PK\x06\x07").readUInt32LE(0);
 
 const LIB_PREFIX = /^lib\/[^/]+\//;
 
@@ -73,7 +73,13 @@ function readEocd(buf: Buffer): { cdOffset: number; count: number } {
   if (eocd === -1) {
     throw new Error("nupkg: no end-of-central-directory record");
   }
-  if (buf.indexOf(ZIP64_EOCDSIG) !== -1 || buf.indexOf(ZIP64_LOCATOR) !== -1) {
+  // The zip64 record (56 bytes) and locator (20 bytes) sit immediately before
+  // the classic EOCD; only those adjacent slots are checked, because scanning
+  // the whole archive for the signatures could match compressed payload bytes.
+  if (
+    (eocd >= 20 && buf.readUInt32LE(eocd - 20) === ZIP64_LOCATOR) ||
+    (eocd >= 76 && buf.readUInt32LE(eocd - 76) === ZIP64_EOCDSIG)
+  ) {
     throw new Error("nupkg: zip64 archives are not supported");
   }
   const diskNumber = buf.readUInt16LE(eocd + 4);

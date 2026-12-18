@@ -66,7 +66,9 @@ const crc32 = (buf) => {
   return (crc ^ 0xffffffff) >>> 0;
 };
 
-// One classic (non-zip64) archive: local headers, central directory, EOCD.
+// One classic archive: local headers, central directory, EOCD. options.zip64
+// writes a spec-compliant zip64 EOCD (record + locator adjacent, 0xffff
+// markers); options.zip64Markers writes the markers without the record.
 function buildZip(fileEntries, options = {}) {
   const prepared = fileEntries.map((e) => {
     const raw = Buffer.from(e.data);
@@ -105,7 +107,7 @@ function buildZip(fileEntries, options = {}) {
   const cdParts = [];
   prepared.forEach((e, i) => {
     const cd = Buffer.alloc(46);
-    cd.writeUInt32LE(0x0201044, 0);
+    cd.writeUInt32LE(0x02014b50, 0);
     cd.writeUInt16LE(0x0014, 4);
     cd.writeUInt16LE(0x0014, 6);
     cd.writeUInt16LE(0, 8);
@@ -124,41 +126,71 @@ function buildZip(fileEntries, options = {}) {
     cdParts.push(cd, e.nameBuf);
   });
   const comment = options.comment ?? Buffer.alloc(0);
+  const cdSize = cdParts.reduce((n, b) => n + b.length, 0);
   const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x0605050, 0);
-  end.writeUInt16LE(0, 4);
-  end.writeUInt16LE(0, 6);
-  end.writeUInt16LE(prepared.length, 8);
-  end.writeUInt16LE(prepared.length, 10);
-  end.writeUInt32LE(cdParts.reduce((n, b) => n + b.length, 0), 12);
-  end.writeUInt32LE(cdOffset, 16);
+  end.writeUInt32LE(0x06054b50, 0);
+  if (options.zip64 || options.zip64Markers) {
+    end.writeUInt16LE(0xffff, 4);
+    end.writeUInt16LE(0xffff, 6);
+    end.writeUInt16LE(0xffff, 8);
+    end.writeUInt16LE(0xffff, 10);
+    end.writeUInt32LE(0xffffffff, 12);
+    end.writeUInt32LE(0xffffffff, 16);
+  } else {
+    end.writeUInt16LE(0, 4);
+    end.writeUInt16LE(0, 6);
+    end.writeUInt16LE(prepared.length, 8);
+    end.writeUInt16LE(prepared.length, 10);
+    end.writeUInt32LE(cdSize, 12);
+    end.writeUInt32LE(cdOffset, 16);
+  }
   end.writeUInt16LE(comment.length, 20);
-  return Buffer.concat([...parts, ...cdParts, end, comment]);
+  const zip64Parts = [];
+  if (options.zip64) {
+    // Spec-compliant zip64 EOCD: the 56-byte zip64 record and 20-byte locator
+    // sit immediately before the classic EOCD, which carries 0xffff markers.
+    const rec = Buffer.alloc(56);
+    rec.writeUInt32LE(0x06064b50, 0); // "PK\x06\x06"
+    rec.writeBigUInt64LE(BigInt(44), 4);
+    rec.writeUInt16LE(0x002d, 12);
+    rec.writeUInt16LE(0x002d, 14);
+    rec.writeUInt32LE(0, 16);
+    rec.writeUInt32LE(0, 20);
+    rec.writeBigUInt64LE(BigInt(prepared.length), 24);
+    rec.writeBigUInt64LE(BigInt(prepared.length), 32);
+    rec.writeBigUInt64LE(BigInt(cdSize), 40);
+    rec.writeBigUInt64LE(BigInt(cdSize), 48);
+    const loc = Buffer.alloc(20);
+    loc.writeUInt32LE(0x07064b50, 0); // "PK\x06\x07"
+    loc.writeUInt32LE(0, 4);
+    loc.writeBigUInt64LE(BigInt(cdOffset + cdSize), 8);
+    loc.writeUInt32LE(0, 16);
+    zip64Parts.push(rec, loc);
+  }
+  return Buffer.concat([...parts, ...cdParts, ...zip64Parts, end, comment]);
 }
 
 // --- happy paths ---------------------------------------------------------------
 
-const basicsPkg = await writeZip(
-  "basics.nupkg",
-  buildZip([
-    { name: "lib/net472/", data: "", method: 0 },
-    { name: "lib/net472/stoat-desktop.exe", data: "app bytes" },
-    { name: "lib/net472/sub/dir/file.txt", data: "nested bytes" },
-    { name: "lib/net472/stored.txt", data: "stored bytes", method: 0 },
-    { name: "lib/net472/_ExecutionStub.exe", data: "stub bytes" },
-    { name: "resources/app/package.json", data: "{}" },
-  ]),
-);
+const basicsBuf = buildZip([
+  { name: "lib/net472/", data: "", method: 0 },
+  { name: "lib/net472/stoat-desktop.exe", data: "app bytes" },
+  { name: "lib/net472/sub/dir/file.txt", data: "nested bytes" },
+  { name: "lib/net472/stored.txt", data: "stored bytes", method: 0 },
+  { name: "lib/net472/_ExecutionStub.exe", data: "stub bytes" },
+  { name: "resources/app/package.json", data: "{}" },
+]);
+const basicsPkg = await writeZip("basics.nupkg", basicsBuf);
 const basics = await extractNupkg(
   basicsPkg,
   outDir("basics"),
   stubPath("basics"),
 );
-is(
-  "the lib payloads, the nested dir and the stub are counted",
-  basics,
-  { files: 3, directories: 1, stub: { name: "_ExecutionStub.exe", bytes: 10 } },
-);
+is("the lib payloads, the nested dir and the stub are counted", basics, {
+  files: 3,
+  directories: 1,
+  stub: { name: "_ExecutionStub.exe", bytes: 10 },
+});
 is(
   "the executable lands under the app directory",
   await fsp.readFile(path.join(outDir("basics"), "stoat-desktop.exe"), "utf8"),
@@ -185,6 +217,27 @@ is(
   false,
 );
 
+// Standard-signature regression: the fixture must carry the real PK signatures
+// byte-for-byte, so a malformed constant on either the builder or the reader
+// side fails here or in the extraction above.
+const eocdOff = basicsBuf.length - 22;
+const cdOff = basicsBuf.readUInt32LE(eocdOff + 16);
+is(
+  "the fixture local headers carry PK\\x03\\x04",
+  basicsBuf.subarray(0, 4),
+  Buffer.from("PK\x03\x04"),
+);
+is(
+  "the fixture central directory carries PK\\x01\\x02",
+  basicsBuf.subarray(cdOff, cdOff + 4),
+  Buffer.from("PK\x01\x02"),
+);
+is(
+  "the fixture EOCD carries PK\\x05\\x06",
+  basicsBuf.subarray(eocdOff, eocdOff + 4),
+  Buffer.from("PK\x05\x06"),
+);
+
 const dupPkg = await writeZip(
   "dup.nupkg",
   buildZip([
@@ -193,11 +246,11 @@ const dupPkg = await writeZip(
   ]),
 );
 const dup = await extractNupkg(dupPkg, outDir("dup"), stubPath("dup"));
-is(
-  "duplicate names are still counted as files",
-  dup,
-  { files: 2, directories: 0, stub: undefined },
-);
+is("duplicate names are still counted as files", dup, {
+  files: 2,
+  directories: 0,
+  stub: undefined,
+});
 is(
   "the last duplicate wins",
   await fsp.readFile(path.join(outDir("dup"), "dup.txt"), "utf8"),
@@ -208,12 +261,16 @@ const bsPkg = await writeZip(
   "backslash.nupkg",
   buildZip([{ name: "lib\\net472\\back.txt", data: "bs bytes" }]),
 );
-const bs = await extractNupkg(bsPkg, outDir("backslash"), stubPath("backslash"));
-is(
-  "the backslash entry is normalized and counted",
-  bs,
-  { files: 1, directories: 0, stub: undefined },
+const bs = await extractNupkg(
+  bsPkg,
+  outDir("backslash"),
+  stubPath("backslash"),
 );
+is("the backslash entry is normalized and counted", bs, {
+  files: 1,
+  directories: 0,
+  stub: undefined,
+});
 is(
   "the backslash name lands with forward slashes",
   await fsp.readFile(path.join(outDir("backslash"), "back.txt"), "utf8"),
@@ -279,22 +336,46 @@ await rejects(
   /no end-of-central-directory record/,
 );
 
-const zip64Pkg = await writeZip(
-  "zip64.nupkg",
-  buildZip(
-    [{ name: "lib/net472/a.txt", data: "zip64" }],
-    { comment: Buffer.from("PK\x06\x06") },
-  ),
+const strayPkg = await writeZip(
+  "stray-sig.nupkg",
+  buildZip([{ name: "lib/net472/a.txt", data: "stray" }], {
+    comment: Buffer.from("PK\x06\x06 stray PK\x06\x07 in the comment"),
+  }),
 );
-await rejects(
-  "a zip64 signature in the archive fails the extraction",
-  extractNupkg(zip64Pkg, outDir("zip64"), stubPath("zip64")),
-  /zip64/,
+const stray = await extractNupkg(strayPkg, outDir("stray"), stubPath("stray"));
+is(
+  "zip64 signatures in the trailing comment do not trigger the rejection",
+  stray,
+  { files: 1, directories: 0, stub: undefined },
 );
 
-const truncBuf = buildZip([
-  { name: "lib/net472/a.txt", data: "truncated" },
-]);
+const zip64Pkg = await writeZip(
+  "zip64.nupkg",
+  buildZip([{ name: "lib/net472/a.txt", data: "zip64" }], { zip64: true }),
+);
+await rejects(
+  "an adjacent zip64 record and locator fail the extraction",
+  extractNupkg(zip64Pkg, outDir("zip64"), stubPath("zip64")),
+  /zip64 archives are not supported/,
+);
+
+const zip64MarkersPkg = await writeZip(
+  "zip64-markers.nupkg",
+  buildZip([{ name: "lib/net472/a.txt", data: "zip64" }], {
+    zip64Markers: true,
+  }),
+);
+await rejects(
+  "0xffff markers without a zip64 structure fail the extraction",
+  extractNupkg(
+    zip64MarkersPkg,
+    outDir("zip64-markers"),
+    stubPath("zip64-markers"),
+  ),
+  /zip64 or multi-disk archives are not supported/,
+);
+
+const truncBuf = buildZip([{ name: "lib/net472/a.txt", data: "truncated" }]);
 truncBuf.writeUInt32LE(truncBuf.length, truncBuf.length - 6);
 const truncPkg = await writeZip("trunc.nupkg", truncBuf);
 await rejects(
@@ -315,7 +396,9 @@ await rejects(
 
 const brokenPkg = await writeZip(
   "broken.nupkg",
-  buildZip([{ name: "lib/net472/b.txt", data: "broken", brokenLocalSig: true }]),
+  buildZip([
+    { name: "lib/net472/b.txt", data: "broken", brokenLocalSig: true },
+  ]),
 );
 await rejects(
   "a broken local header fails the extraction",
