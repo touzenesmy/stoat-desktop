@@ -248,6 +248,33 @@ const mod = await import(
     Buffer.from(outputFiles[0].text).toString("base64")
 );
 
+// Fresh module instance for scenarios that need their own launch state
+// (relaunch capture, reconcile, feed listeners); stubPlugin and the fakes on
+// globalThis.__S are shared.
+async function loadUpdateModule(tag) {
+  Object.defineProperty(process, "platform", {
+    value: realPlatform,
+    configurable: true,
+  });
+  const { outputFiles: fresh } = await build({
+    entryPoints: [path.join(repoRoot, "src/native/update.ts")],
+    bundle: true,
+    format: "esm",
+    write: false,
+    platform: "node",
+    target: "node20",
+    plugins: [stubPlugin],
+  });
+  Object.defineProperty(process, "platform", {
+    value: "win32",
+    configurable: true,
+  });
+  return import(
+    "data:text/javascript;base64," +
+      Buffer.from(fresh[0].text + `\n// scenario: ${tag}`).toString("base64")
+  );
+}
+
 const timers = [];
 const intervals = [];
 const realSetTimeout = globalThis.setTimeout;
@@ -493,6 +520,78 @@ is(
   intervals.map((i) => i.ms),
   [5 * 60 * 1000],
 );
+
+// --- reconcileLastAttempt: marker direction/equality -------------------------
+async function reconcileScenario(label, version, marker) {
+  const beforeTimers = timers.length;
+  const beforeIntervals = intervals.length;
+  appVersion = version;
+  const markerFile = path.join(userDataDir, "update-pending.json");
+  fs.writeFileSync(markerFile, JSON.stringify(marker));
+  const scenarioMod = await loadUpdateModule(label);
+  scenarioMod.startUpdateChecks();
+  const state = scenarioMod.updateState();
+  const markerCleared = !fs.existsSync(markerFile);
+  for (const t of timers.slice(beforeTimers)) realClearTimeout(t.id);
+  for (const i of intervals.slice(beforeIntervals)) clearInterval(i.id);
+  return { state, markerCleared };
+}
+
+{
+  const { state, markerCleared } = await reconcileScenario(
+    "failed-rollback",
+    "1.7.5",
+    { from: "1.7.5", to: "1.7.4", at: Date.now() },
+  );
+  is(
+    "failed rollback restart publishes failed, not updated",
+    { phase: state.phase, current: state.current, latest: state.latest },
+    { phase: "failed", current: "1.7.5", latest: "1.7.4" },
+  );
+  is("failed rollback restart clears the marker", markerCleared, true);
+}
+
+{
+  const { state, markerCleared } = await reconcileScenario(
+    "applied-rollback",
+    "1.7.4",
+    { from: "1.7.5", to: "1.7.4", at: Date.now() },
+  );
+  is(
+    "applied rollback restart publishes updated",
+    { phase: state.phase, current: state.current, latest: state.latest },
+    { phase: "updated", current: "1.7.4", latest: "1.7.4" },
+  );
+  is("applied rollback restart clears the marker", markerCleared, true);
+}
+
+{
+  const { state, markerCleared } = await reconcileScenario(
+    "failed-upgrade",
+    "1.7.6",
+    { from: "1.7.6", to: "1.7.7", at: Date.now() },
+  );
+  is(
+    "failed upgrade restart publishes failed",
+    { phase: state.phase, current: state.current, latest: state.latest },
+    { phase: "failed", current: "1.7.6", latest: "1.7.7" },
+  );
+  is("failed upgrade restart clears the marker", markerCleared, true);
+}
+
+{
+  const { state, markerCleared } = await reconcileScenario(
+    "applied-upgrade",
+    "1.7.7",
+    { from: "1.7.6", to: "1.7.7", at: Date.now() },
+  );
+  is(
+    "applied upgrade restart publishes updated",
+    { phase: state.phase, current: state.current, latest: state.latest },
+    { phase: "updated", current: "1.7.7", latest: "1.7.7" },
+  );
+  is("applied upgrade restart clears the marker", markerCleared, true);
+}
 
 for (const socket of []) socket.destroy();
 server.closeAllConnections?.();

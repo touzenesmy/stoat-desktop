@@ -45,10 +45,10 @@ import {
   channelFeedUrl,
   downloadPackage,
   FINAL_SUBS,
-  isNewer,
   LAUNCHING_TITLE,
   normalizeChannel,
   parseReleases,
+  pendingMarkerStatus,
   resolveFeedUrl,
   selectUpdate,
   startLocalFeed,
@@ -285,7 +285,7 @@ interface Marker {
 function readMarker(): Marker | null {
   try {
     const raw = JSON.parse(fs.readFileSync(markerPath(), "utf8")) as Marker;
-    return raw && raw.to ? raw : null;
+    return raw && typeof raw.to === "string" && raw.to.trim() ? raw : null;
   } catch (_) {
     return null;
   }
@@ -357,9 +357,11 @@ function startupUpdaterEligible(): boolean {
   // a portable zip build has no Squirrel: no Update.exe, nothing to run
   if (!fs.existsSync(path.join(root, "Update.exe"))) return false;
   // an update was already applied: the marker says `to` equals the current
-  // version (update.ts clears it when it reconciles the next boot)
+  // version (update.ts clears it when it reconciles the next boot). A marker
+  // whose target differs — a failed upgrade restart OR a failed rollback
+  // restart — means this launch still needs the startup updater.
   const marker = readMarker();
-  if (marker && !isNewer(marker.to, app.getVersion())) return false;
+  if (pendingMarkerStatus(marker, app.getVersion()) === "applied") return false;
   return true;
 }
 

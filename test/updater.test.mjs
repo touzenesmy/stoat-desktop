@@ -31,6 +31,7 @@ const {
   MAIN_UPDATE_FEED,
   normalizeChannel,
   parseReleases,
+  pendingMarkerStatus,
   releaseRelation,
   relaunchInfoFromMarker,
   resolveFeedUrl,
@@ -421,6 +422,49 @@ is(
     from: "1.6.77",
     to: "1.7.10",
   },
+);
+
+// --- pending marker direction/equality ---------------------------------------
+
+is(
+  "no marker is not a pending attempt",
+  pendingMarkerStatus(null, "1.7.5"),
+  "none",
+);
+is(
+  "a marker without a string target is ignored",
+  pendingMarkerStatus({ from: "1.7.5", to: "" }, "1.7.5"),
+  "none",
+);
+is(
+  "a non-string target is ignored",
+  pendingMarkerStatus({ from: "1.7.5", to: 174 }, "1.7.4"),
+  "none",
+);
+is(
+  "running the marker target marks an applied upgrade",
+  pendingMarkerStatus({ from: "1.7.6", to: "1.7.7" }, "1.7.7"),
+  "applied",
+);
+is(
+  "running a newer version with a rollback marker marks it applied",
+  pendingMarkerStatus({ from: "1.7.5", to: "1.7.4" }, "1.7.4"),
+  "applied",
+);
+is(
+  "running the old version marks a failed upgrade",
+  pendingMarkerStatus({ from: "1.7.6", to: "1.7.7" }, "1.7.6"),
+  "failed",
+);
+is(
+  "running the newer version marks a failed rollback",
+  pendingMarkerStatus({ from: "1.7.5", to: "1.7.4" }, "1.7.5"),
+  "failed",
+);
+is(
+  "a v-prefixed marker target matches the bare running version",
+  pendingMarkerStatus({ from: "1.7.5", to: "v1.7.4" }, "1.7.4"),
+  "applied",
 );
 
 is(

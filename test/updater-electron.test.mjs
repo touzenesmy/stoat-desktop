@@ -217,7 +217,7 @@ const feedUrls = [];
 let checkCount = 0;
 const switches = new Set();
 const switchValues = new Map();
-const appState = { isPackaged: true, relaunchThrows: false };
+const appState = { isPackaged: true, relaunchThrows: false, version: "1.6.77" };
 const stubConfig = { minimised: false, updateChannel: "main" };
 const installState = { mode: "downloaded", hook: null };
 
@@ -359,7 +359,7 @@ const app = {
     throw new Error(`unhandled getPath(${kind})`);
   },
   getVersion() {
-    return "1.6.77";
+    return appState.version;
   },
   commandLine: {
     hasSwitch: (name) => switches.has(name),
@@ -541,6 +541,7 @@ function resetFlow() {
   });
   appState.isPackaged = true;
   appState.relaunchThrows = false;
+  appState.version = "1.6.77";
   switches.clear();
   switchValues.clear();
   stubConfig.minimised = false;
@@ -599,6 +600,68 @@ fs.writeFileSync(
   JSON.stringify({ from: "1.6.77", to: "1.6.77", at: 0 }),
 );
 await expectSkipped("skip: marker already applied");
+
+resetFlow();
+appState.version = "1.7.7";
+fs.writeFileSync(
+  markerPath,
+  JSON.stringify({ from: "1.7.6", to: "1.7.7", at: 0 }),
+);
+await expectSkipped("skip: applied upgrade marker");
+
+resetFlow();
+appState.version = "1.7.4";
+fs.writeFileSync(
+  markerPath,
+  JSON.stringify({ from: "1.7.5", to: "1.7.4", at: 0 }),
+);
+await expectSkipped("skip: applied rollback marker");
+
+resetFlow();
+appState.version = "1.7.5";
+fs.writeFileSync(
+  markerPath,
+  JSON.stringify({ from: "1.7.5", to: "1.7.4", at: 0 }),
+);
+{
+  const { outcome, snap, extras } = await run();
+  const w = createdWindows.at(-1);
+  is("failed rollback marker: outcome", outcome, "continue");
+  is(
+    "failed rollback marker: window opened",
+    createdWindows.length,
+    snap.windows + 1,
+  );
+  is("failed rollback marker: feed requested", feedRequests.slice(snap.reqs), [
+    "/RELEASES",
+  ]);
+  is("failed rollback marker: states", statesOf(w), [CHECKING, uptodateFinal]);
+  is("failed rollback marker: no timers", extras, []);
+  clearAllTimers();
+}
+
+resetFlow();
+appState.version = "1.7.6";
+fs.writeFileSync(
+  markerPath,
+  JSON.stringify({ from: "1.7.6", to: "1.7.7", at: 0 }),
+);
+{
+  const { outcome, snap, extras } = await run();
+  const w = createdWindows.at(-1);
+  is("failed upgrade marker: outcome", outcome, "continue");
+  is(
+    "failed upgrade marker: window opened",
+    createdWindows.length,
+    snap.windows + 1,
+  );
+  is("failed upgrade marker: feed requested", feedRequests.slice(snap.reqs), [
+    "/RELEASES",
+  ]);
+  is("failed upgrade marker: states", statesOf(w), [CHECKING, uptodateFinal]);
+  is("failed upgrade marker: no timers", extras, []);
+  clearAllTimers();
+}
 
 // --- 2. feed says up to date --------------------------------------------------
 

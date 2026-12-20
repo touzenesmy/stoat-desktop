@@ -51,6 +51,7 @@ import {
   latestRelease,
   MAIN_UPDATE_FEED,
   normalizeChannel,
+  pendingMarkerStatus,
   relaunchInfoFromMarker,
   releaseRelation,
   resolveFeedUrl,
@@ -134,7 +135,7 @@ interface Marker {
 function readMarker(): Marker | null {
   try {
     const raw = JSON.parse(fs.readFileSync(markerPath(), "utf8")) as Marker;
-    return raw && raw.to ? raw : null;
+    return raw && typeof raw.to === "string" && raw.to.trim() ? raw : null;
   } catch (_) {
     return null;
   }
@@ -502,8 +503,10 @@ function pendingInstalled(): string | null {
 
 /**
  * Did the restart we started before quitting actually happen? A marker means
- * "we asked to come back on X"; still running older than X means the restart did
- * not happen — the files are usually already installed, so the fix is a restart.
+ * "we asked to come back on X"; only running exactly X counts as applied. Still
+ * running an older version means an upgrade restart failed; still running a
+ * newer one means a rollback restart failed — either way the files are usually
+ * already installed, so the fix is a restart.
  */
 function reconcileLastAttempt(): void {
   const marker = readMarker();
@@ -519,7 +522,7 @@ function reconcileLastAttempt(): void {
     return;
   }
   const current = app.getVersion();
-  if (!isNewer(marker.to, current)) {
+  if (pendingMarkerStatus(marker, current) === "applied") {
     publish({ phase: "updated", current, latest: marker.to });
     clearMarker();
     return;

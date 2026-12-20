@@ -181,6 +181,26 @@ export function isNewer(latest: string, current: string): boolean {
   return compareVersions(latest, current) > 0;
 }
 
+export type PendingMarkerStatus = "none" | "applied" | "failed";
+
+/**
+ * Evaluate update-pending.json against the running version. Only a marker
+ * whose target equals the running version counts as applied: an upgrade that
+ * did not restart still runs the old version, and a rollback that did not
+ * happen still runs the newer one — both are failed, not applied. Malformed
+ * markers (missing/blank/non-string `to`) are ignored.
+ */
+export function pendingMarkerStatus(
+  marker: unknown,
+  currentVersion: string,
+): PendingMarkerStatus {
+  if (!marker || typeof marker !== "object") return "none";
+  const raw = marker as { to?: unknown };
+  const to = typeof raw.to === "string" ? raw.to.trim() : "";
+  if (!to) return "none";
+  return compareVersions(to, currentVersion) === 0 ? "applied" : "failed";
+}
+
 /** How fresh update-pending.json must be to mean "this launch is the relaunch". */
 export const UPDATE_RELAUNCH_MAX_AGE_MS = 10 * 60 * 1000;
 

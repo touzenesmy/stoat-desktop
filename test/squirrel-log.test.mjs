@@ -309,7 +309,7 @@ is("and is not quoted", reasonLine(fakeBracket), null);
 // Squirrel logs the cause and then re-throws it: the run ends with a generic fatal,
 // which must not be what the pill quotes.
 const catchAll = `[14/12/26 03:50:14] info: Program: Starting Squirrel Updater: --processStart stoat-desktop.exe
-[14/12/26 03:50:15] error: Program: File C:\Users\me\AppData\Local\Stoat\app-1.6.76\stoat-desktop.exe doesn't exist in current release
+[14/12/26 03:50:15] error: Program: File C:\\Users\\me\\AppData\\Local\\Stoat\\app-1.6.76\\stoat-desktop.exe doesn't exist in current release
 [14/12/26 03:50:16] fatal: Finished with unhandled exception: System.ArgumentException: Value does not fall within the expected range.`;
 is(
   "the cause wins over the catch-all",

@@ -27,11 +27,15 @@ export default defineConfig([
     languageOptions: {
       globals: {
         Buffer: "readonly",
+        clearInterval: "readonly",
+        clearTimeout: "readonly",
         console: "readonly",
         fetch: "readonly",
         globalThis: "readonly",
         process: "readonly",
         setImmediate: "readonly",
+        setInterval: "readonly",
+        setTimeout: "readonly",
         URL: "readonly",
       },
     },
