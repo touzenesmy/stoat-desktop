@@ -32,9 +32,11 @@ const {
   normalizeChannel,
   parseReleases,
   releaseRelation,
+  relaunchInfoFromMarker,
   resolveFeedUrl,
   selectUpdate,
   startLocalFeed,
+  UPDATE_RELAUNCH_MAX_AGE_MS,
 } = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].text).toString("base64")
@@ -315,6 +317,110 @@ is(
   "releaseRelation reports a rollback",
   releaseRelation("1.6.79", "1.6.78"),
   "rollback",
+);
+
+// --- update relaunch marker interpretation ------------------------------------
+
+const relaunchNow = 1_800_000_000_000;
+is(
+  "no marker is not an update relaunch",
+  relaunchInfoFromMarker(null, "1.7.10", relaunchNow),
+  { relaunchedForUpdate: false },
+);
+is(
+  "a fresh marker matching the running version is an update relaunch",
+  relaunchInfoFromMarker(
+    { from: "1.7.9", to: "1.7.10", at: relaunchNow - 5000 },
+    "1.7.10",
+    relaunchNow,
+  ),
+  {
+    relaunchedForUpdate: true,
+    at: relaunchNow - 5000,
+    from: "1.7.9",
+    to: "1.7.10",
+  },
+);
+is(
+  "a fresh marker cannot claim a different running version",
+  relaunchInfoFromMarker(
+    { from: "1.7.9", to: "1.7.11", at: relaunchNow - 5000 },
+    "1.7.10",
+    relaunchNow,
+  ),
+  { relaunchedForUpdate: false },
+);
+is(
+  "a stale update marker is ignored",
+  relaunchInfoFromMarker(
+    {
+      from: "1.7.9",
+      to: "1.7.10",
+      at: relaunchNow - UPDATE_RELAUNCH_MAX_AGE_MS - 1,
+    },
+    "1.7.10",
+    relaunchNow,
+  ),
+  { relaunchedForUpdate: false },
+);
+is(
+  "the freshness boundary is inclusive",
+  relaunchInfoFromMarker(
+    {
+      from: "1.7.9",
+      to: "1.7.10",
+      at: relaunchNow - UPDATE_RELAUNCH_MAX_AGE_MS,
+    },
+    "1.7.10",
+    relaunchNow,
+  ).relaunchedForUpdate,
+  true,
+);
+is(
+  "a future timestamp is ignored",
+  relaunchInfoFromMarker(
+    { from: "1.7.9", to: "1.7.10", at: relaunchNow + 1 },
+    "1.7.10",
+    relaunchNow,
+  ),
+  { relaunchedForUpdate: false },
+);
+is(
+  "a rollback relaunch matches its lower running version",
+  relaunchInfoFromMarker(
+    { from: "1.7.10", to: "1.7.4", at: relaunchNow - 1000 },
+    "1.7.4",
+    relaunchNow,
+  ),
+  {
+    relaunchedForUpdate: true,
+    at: relaunchNow - 1000,
+    from: "1.7.10",
+    to: "1.7.4",
+  },
+);
+is(
+  "a malformed marker without at is ignored",
+  relaunchInfoFromMarker(
+    { from: "1.7.9", to: "1.7.10", at: "now" },
+    "1.7.10",
+    relaunchNow,
+  ),
+  { relaunchedForUpdate: false },
+);
+is(
+  "the first marker from version bump is parsed",
+  relaunchInfoFromMarker(
+    { from: "1.6.77", to: "1.7.10", at: relaunchNow - 250 },
+    "1.7.10",
+    relaunchNow,
+  ),
+  {
+    relaunchedForUpdate: true,
+    at: relaunchNow - 250,
+    from: "1.6.77",
+    to: "1.7.10",
+  },
 );
 
 is(

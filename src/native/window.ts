@@ -57,6 +57,56 @@ export let mainWindow: BrowserWindow;
 // must cancel even though a newer window already lives.
 let screenPickerRequestEpoch = 0;
 
+/** How long a resume hint stays valid for the next display-media request. */
+export const SCREEN_PICKER_RESUME_MAX_AGE_MS = 30_000;
+
+interface ScreenPickerResumeHint {
+  id: string;
+  name: string;
+  isFullScreen: boolean;
+  audio: boolean;
+  at: number;
+}
+
+let pendingScreenPickerResume: ScreenPickerResumeHint | null = null;
+
+function parseScreenPickerResume(
+  raw: unknown,
+): Omit<ScreenPickerResumeHint, "at"> | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  if (
+    typeof value.id !== "string" ||
+    value.id.length === 0 ||
+    value.id.length > 512
+  ) {
+    return null;
+  }
+  if (typeof value.name !== "string" || value.name.length > 1024) return null;
+  if (typeof value.isFullScreen !== "boolean") return null;
+  if (typeof value.audio !== "boolean") return null;
+  return {
+    id: value.id,
+    name: value.name,
+    isFullScreen: value.isFullScreen,
+    audio: value.audio,
+  };
+}
+
+function takeScreenPickerResume(): ScreenPickerResumeHint | null {
+  const hint = pendingScreenPickerResume;
+  pendingScreenPickerResume = null;
+  if (hint && Date.now() - hint.at > SCREEN_PICKER_RESUME_MAX_AGE_MS) {
+    return null;
+  }
+  return hint;
+}
+
+/** Drops a pending resume hint (window closed / explicit cancel). */
+export function clearScreenPickerResume(): void {
+  pendingScreenPickerResume = null;
+}
+
 // currently in-use build
 /** True when --force-server was given but unusable; the startup log records it. */
 export let BUILD_URL_FALLBACK = false;
@@ -88,6 +138,8 @@ const windowIcon = nativeImage.createFromDataURL(windowIconAsset);
  * Create the main application window
  */
 export function createMainWindow() {
+  // a new window never inherits an unconsumed hint from a previous one
+  pendingScreenPickerResume = null;
   // (CLI arg --hidden or config)
   const startHidden =
     app.commandLine.hasSwitch("hidden") || config.startMinimisedToTray;
@@ -266,7 +318,10 @@ export function createMainWindow() {
   // A picker request belongs to the window whose picker it opened: when that
   // window closes, its unanswered requests are settled (callbacks answer
   // cancelled, listeners removed) instead of leaking into the next window.
-  mainWindow.on("closed", settleAllScreenPickerRequests);
+  mainWindow.on("closed", () => {
+    clearScreenPickerResume();
+    settleAllScreenPickerRequests();
+  });
 
   // Create display media request handler
   session.defaultSession.setDisplayMediaRequestHandler(
@@ -287,6 +342,9 @@ export function createMainWindow() {
           originalCallback(streams);
         }
       };
+      // One-shot resume hint: consumed at invocation so a cancelled/superseded
+      // or failed request cannot leave it armed for a later normal share.
+      const resumeHint = takeScreenPickerResume();
       // No thumbnails: without this Electron captures a 150x150 screenshot of
       // every screen and every open window (which the picker never shows) before
       // it can answer, which is the ~3 s delay before the picker appears.
@@ -304,7 +362,7 @@ export function createMainWindow() {
       desktopCapturer
         .getSources({
           types: ["screen", "window"],
-          fetchWindowIcons: true,
+          fetchWindowIcons: !resumeHint,
           thumbnailSize: { width: 0, height: 0 },
         })
         .then((sources) => {
@@ -359,6 +417,32 @@ export function createMainWindow() {
               request.audioRequested ? streamsFor(0) : { video: sources[0] },
             );
             return;
+          }
+          if (
+            resumeHint &&
+            Date.now() - resumeHint.at <= SCREEN_PICKER_RESUME_MAX_AGE_MS
+          ) {
+            // Exact match on the same key conventions as thumbnails/cards:
+            // id + name + isFullScreen. Found -> share immediately, no picker
+            // payload, no thumbnails. Sound follows the page's saved preference
+            // only when the shell's real per-source decision allows it.
+            const idx = sources.findIndex(
+              (source) =>
+                source.id === resumeHint.id &&
+                source.name === resumeHint.name &&
+                source.id.startsWith("screen") === resumeHint.isFullScreen,
+            );
+            if (idx !== -1) {
+              const decision = audio[idx];
+              const canAudio =
+                resumeHint.audio &&
+                request.audioRequested &&
+                Boolean(decision) &&
+                (decision.kind === "system" || decision.kind === "app") &&
+                Boolean(decision.device);
+              callback(canAudio ? streamsFor(idx) : { video: sources[idx] });
+              return;
+            }
           }
           // One compact timing line per picker open, for Windows measurements:
           // timings and counts only, never source titles or names.
@@ -580,6 +664,30 @@ ipcMain.handle("popout:focusMain", () => {
   focusMainWindow();
   return true;
 });
+
+// One-shot screen-share resume hint from the main window's renderer. The next
+// display-media request consumes it; valid only for the owner window and a
+// small shape, cleared by null/cancel/expiry.
+ipcMain.handle(
+  "screenPickerResume",
+  (event: Electron.IpcMainInvokeEvent, raw: unknown) => {
+    const owner = mainWindow;
+    if (!owner || owner.isDestroyed() || event?.sender !== owner.webContents) {
+      return false;
+    }
+    if (raw === null) {
+      pendingScreenPickerResume = null;
+      return true;
+    }
+    const parsed = parseScreenPickerResume(raw);
+    if (!parsed) {
+      pendingScreenPickerResume = null;
+      return false;
+    }
+    pendingScreenPickerResume = { ...parsed, at: Date.now() };
+    return true;
+  },
+);
 
 /**
  * Whether the main window exists and can still be touched. A BrowserWindow that

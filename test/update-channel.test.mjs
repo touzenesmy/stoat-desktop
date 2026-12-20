@@ -265,7 +265,36 @@ globalThis.setInterval = (fn, ms, ...rest) => {
 };
 
 // --- run ---------------------------------------------------------------------
+// A marker from the previous launch that matches the running version is an
+// update/rollback relaunch: capture it before reconcile clears the file, keep
+// it for this launch, and let reconcile report/clear as before.
+const seedAt = Date.now() - 2000;
+fs.writeFileSync(
+  path.join(userDataDir, "update-pending.json"),
+  JSON.stringify({ from: "1.7.3", to: "1.7.4", at: seedAt }),
+);
+is(
+  "relaunch: pre-capture reads the pending marker",
+  await (async () => {
+    mod.captureUpdateRelaunch();
+    return mod.updateRelaunchInfo();
+  })(),
+  { relaunchedForUpdate: true, at: seedAt, from: "1.7.3", to: "1.7.4" },
+);
 mod.startUpdateChecks();
+is(
+  "relaunch: reconcile clears the marker",
+  fs.existsSync(path.join(userDataDir, "update-pending.json")),
+  false,
+);
+is(
+  "relaunch: launch-scoped info survives the clear and repeated reads",
+  [mod.updateRelaunchInfo(), mod.updateRelaunchInfo()],
+  [
+    { relaunchedForUpdate: true, at: seedAt, from: "1.7.3", to: "1.7.4" },
+    { relaunchedForUpdate: true, at: seedAt, from: "1.7.3", to: "1.7.4" },
+  ],
+);
 is("feed configured at start", feedUrls.at(-1), feedUrl);
 
 let r = await mod.setChannel("prerelease");
@@ -338,12 +367,19 @@ is(
 
 await mod.restartForUpdate();
 is("restart publishes installing", mod.updateState().phase, "installing");
+const rollbackMarker = JSON.parse(
+  fs.readFileSync(path.join(userDataDir, "update-pending.json"), "utf8"),
+);
 is(
   "marker written for rollback target",
-  JSON.parse(
-    fs.readFileSync(path.join(userDataDir, "update-pending.json"), "utf8"),
-  ).to,
-  "1.7.4",
+  { from: rollbackMarker.from, to: rollbackMarker.to },
+  { from: "1.7.5", to: "1.7.4" },
+);
+is(
+  "rollback marker is fresh for the next launch",
+  typeof rollbackMarker.at === "number" &&
+    Date.now() - rollbackMarker.at < 10000,
+  true,
 );
 is(
   "rolled-back app dir extracted",
@@ -395,6 +431,16 @@ is(
   "the update:check handler is registered",
   ipcHandlers.has("update:check"),
   true,
+);
+is(
+  "the update:relaunchInfo handler is registered",
+  ipcHandlers.has("update:relaunchInfo"),
+  true,
+);
+is(
+  "the update:relaunchInfo handler returns the captured launch info",
+  await ipcHandlers.get("update:relaunchInfo")(),
+  { relaunchedForUpdate: true, at: seedAt, from: "1.7.3", to: "1.7.4" },
 );
 const beforeInstalling = checkCount;
 await ipcHandlers.get("update:check")();

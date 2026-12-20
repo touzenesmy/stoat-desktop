@@ -677,6 +677,11 @@ fs.writeFileSync(path.join(downloadDir, "stale-old.nupkg"), "stale");
   is("update: marker from", marker.from, "1.6.77");
   is("update: marker to", marker.to, "1.6.78");
   is("update: marker at", typeof marker.at, "number");
+  is(
+    "update: startup relaunch marker is fresh for the next launch",
+    Date.now() - marker.at >= 0 && Date.now() - marker.at < 10000,
+    true,
+  );
   is("update: relaunch", relaunchCalls.slice(snap.relaunch), [
     {
       execPath: updateExePath,
@@ -1146,6 +1151,71 @@ resetFlow();
   ]);
   is("startup channel: no timers", extras, []);
   clearAllTimers();
+}
+
+// --- update relaunch launch info ---------------------------------------------------------
+resetFlow();
+{
+  const mod = await bundleUpdateModule();
+  is("relaunch info: no marker", mod.updateRelaunchInfo(), {
+    relaunchedForUpdate: false,
+  });
+}
+
+resetFlow();
+{
+  fs.writeFileSync(
+    markerPath,
+    JSON.stringify({
+      from: "1.6.76",
+      to: "1.6.77",
+      at: Date.now() - 1000,
+    }),
+  );
+  const mod = await bundleUpdateModule();
+  const info = mod.updateRelaunchInfo();
+  is("relaunch info: fresh marker flag", info.relaunchedForUpdate, true);
+  is("relaunch info: fresh marker version", info.to, "1.6.77");
+  is("relaunch info: fresh marker from", info.from, "1.6.76");
+  is(
+    "relaunch info: fresh marker kept before reconcile",
+    fs.existsSync(markerPath),
+    true,
+  );
+  mod.captureUpdateRelaunch();
+  is("relaunch info: launch-scoped", mod.updateRelaunchInfo(), info);
+}
+
+resetFlow();
+{
+  fs.writeFileSync(
+    markerPath,
+    JSON.stringify({
+      from: "1.6.76",
+      to: "1.6.77",
+      at: Date.now() - 11 * 60 * 1000,
+    }),
+  );
+  const mod = await bundleUpdateModule();
+  is("relaunch info: stale marker", mod.updateRelaunchInfo(), {
+    relaunchedForUpdate: false,
+  });
+}
+
+resetFlow();
+{
+  fs.writeFileSync(
+    markerPath,
+    JSON.stringify({
+      from: "1.6.76",
+      to: "1.9.9",
+      at: Date.now() - 1000,
+    }),
+  );
+  const mod = await bundleUpdateModule();
+  is("relaunch info: other version marker", mod.updateRelaunchInfo(), {
+    relaunchedForUpdate: false,
+  });
 }
 
 // --- cleanup -----------------------------------------------------------------------------

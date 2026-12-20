@@ -528,6 +528,7 @@ export const runStartupUpdater = () => Promise.resolve("continue");
   Boolean(globalThis.__STOAT_STUB__.updateState.installing);
 export const registerUpdateIpc = () => {};
 export const startUpdateChecks = () => {};
+export const captureUpdateRelaunch = () => {};
 export const whenInstallSettles = (cb) => {
   globalThis.__STOAT_STUB__.updateState.onQuitReady = cb;
 };

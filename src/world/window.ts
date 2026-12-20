@@ -63,6 +63,15 @@ contextBridge.exposeInMainWorld("native", {
       );
     },
     restart: () => ipcRenderer.invoke("update:restart"),
+    // One-shot launch fact for the update-relaunch auto-rejoin: true only when
+    // this process was started by an update/rollback restart, false otherwise.
+    relaunchInfo: () =>
+      ipcRenderer.invoke("update:relaunchInfo") as Promise<{
+        relaunchedForUpdate: boolean;
+        at?: number;
+        from?: string;
+        to?: string;
+      }>,
     openLog: () => ipcRenderer.invoke("update:openLog"),
     check: () => ipcRenderer.invoke("update:check"),
     channel: () =>
@@ -119,6 +128,20 @@ contextBridge.exposeInMainWorld("native", {
   },
   screenPickerCallback: (idx: number, audio: boolean) =>
     ipcRenderer.send("screenPickerCallback", idx, audio),
+
+  // fork: one-shot hint for resuming the last screen-share source without
+  // reopening the picker. The shell consumes it on the next display-media
+  // request (exact id + name + isFullScreen match) or drops it on cancel/expiry;
+  // `null` clears it. Resolves false on invalid input/wrong window. Absent on
+  // older shells.
+  screenPickerResume: (
+    hint: {
+      id: string;
+      name: string;
+      isFullScreen: boolean;
+      audio: boolean;
+    } | null,
+  ) => ipcRenderer.invoke("screenPickerResume", hint) as Promise<boolean>,
 
   // fork: phase-2 picker thumbnails. Progressive batches per picker open, sent
   // after the picker is already on screen, carrying JPEG data URLs for the

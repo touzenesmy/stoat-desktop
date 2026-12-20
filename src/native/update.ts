@@ -41,14 +41,17 @@ import {
   reasonLine,
   squirrelLogIsOurs,
 } from "./squirrelLog";
-import type { ReleaseEntry, UpdateChannel } from "./updaterCore";
 import {
+  type ReleaseEntry,
+  type UpdateChannel,
+  type UpdateRelaunchInfo,
   channelFeedUrl,
   downloadPackage,
   fetchReleaseEntries,
   latestRelease,
   MAIN_UPDATE_FEED,
   normalizeChannel,
+  relaunchInfoFromMarker,
   releaseRelation,
   resolveFeedUrl,
 } from "./updaterCore";
@@ -161,6 +164,33 @@ function clearMarker(): void {
   } catch (_) {
     /* best effort */
   }
+}
+
+// Read the pending marker once per process, before reconcileLastAttempt clears
+// it. The result stays for this launch only (a normal restart starts a fresh
+// process with no marker); updateRelaunchInfo() is additive for the renderer.
+let relaunchCaptured = false;
+let launchRelaunchInfo: UpdateRelaunchInfo = { relaunchedForUpdate: false };
+
+function captureRelaunchInfo(): void {
+  if (relaunchCaptured) return;
+  relaunchCaptured = true;
+  try {
+    launchRelaunchInfo = relaunchInfoFromMarker(readMarker(), app.getVersion());
+  } catch {
+    launchRelaunchInfo = { relaunchedForUpdate: false };
+  }
+}
+
+/** Capture the update marker before anything reconciles/clears it. */
+export function captureUpdateRelaunch(): void {
+  captureRelaunchInfo();
+}
+
+/** Launch-scoped update-relaunch signal for the preload/web client. */
+export function updateRelaunchInfo(): UpdateRelaunchInfo {
+  captureRelaunchInfo();
+  return launchRelaunchInfo;
 }
 
 // --- Squirrel logs --------------------------------------------------------
@@ -924,6 +954,7 @@ export async function setChannel(raw: string): Promise<SetChannelResult> {
 export function registerUpdateIpc(): void {
   ipcMain.handle("update:openLog", () => openUpdateLog());
   ipcMain.handle("update:state", () => updateState());
+  ipcMain.handle("update:relaunchInfo", () => updateRelaunchInfo());
   ipcMain.handle("update:restart", () => restartForUpdate());
   ipcMain.handle("update:check", () => checkNow());
   ipcMain.handle("update:channel", () => ({
@@ -1116,6 +1147,8 @@ function startFeedUpdater(): void {
 /** Windows Squirrel install: the feed. Every other build: no updates. */
 export function startUpdateChecks(onChangeCallback?: () => void): void {
   onChange = onChangeCallback;
+  // Capture before reconcileLastAttempt() clears update-pending.json.
+  captureRelaunchInfo();
 
   if (process.platform === "win32") {
     // The Squirrel package has Update.exe next to the app- folders; the portable

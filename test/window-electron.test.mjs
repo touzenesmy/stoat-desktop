@@ -51,6 +51,11 @@
 // invocation — so A's late answer fails open to cancelled even though B is
 // alive, nothing of A's reaches B (no payload, thumbnails, virtual mic or
 // listener), and a fresh request on B still works end to end.
+// Section 28 covers the one-click resume hint: exact id+name+isFullScreen match
+// shares without picker payload/thumbnails, saved audio is honored only when
+// the shell's per-source decision allows it, mismatches/malformed/expired/
+// one-shot/superseded/destroyed cases fall back or cancel, and the single-source
+// shortcut/normal picker flows stay unchanged.
 
 import { build } from "esbuild";
 import assert from "node:assert/strict";
@@ -84,6 +89,7 @@ const createdWindows = [];
 const switches = new Set();
 const quitState = { quitting: false };
 const virtualMicState = { starts: 0 };
+const shareAudioState = { plan: null };
 const configState = {
   startMinimisedToTray: false,
   customFrame: false,
@@ -102,6 +108,7 @@ function reset() {
   switches.clear();
   quitState.quitting = false;
   virtualMicState.starts = 0;
+  shareAudioState.plan = null;
   configState.startMinimisedToTray = false;
   configState.customFrame = false;
   configState.minimiseToTray = false;
@@ -366,6 +373,7 @@ globalThis.__STOAT_STUB__ = {
   config: configState,
   quitState,
   virtualMic: virtualMicState,
+  shareAudio: shareAudioState,
 };
 
 // --- bundle the modules under test ---------------------------------------------
@@ -419,12 +427,16 @@ export function cancelQuit() {
   globalThis.__STOAT_STUB__.quitState.quitting = false;
 }
 `,
-    "stub:shareAudio": `export const shareAudioFor = (id, options) => ({
-  id,
-  kind: "none",
-  device: null,
-  options,
-});
+    "stub:shareAudio": `export const shareAudioFor = (id, options) => {
+  const state = globalThis.__STOAT_STUB__.shareAudio;
+  const decision = typeof state.plan === "function" ? state.plan(id, options) : null;
+  return {
+    id,
+    kind: decision?.kind ?? "none",
+    device: decision?.device ?? null,
+    options,
+  };
+};
 export const windowsBuildNumber = () => 0;
 `,
     "stub:tray": `export const updateTrayMenu = () => {};
@@ -874,10 +886,10 @@ const screenSources = [
 const jpegUrl = (jpeg) =>
   `data:image/jpeg;base64,${Buffer.from(jpeg).toString("base64")}`;
 
-const openPicker = async () => {
+const openPicker = async (audioRequested = false) => {
   const result = {};
   displayMedia.handler(
-    { audioRequested: false },
+    { audioRequested },
     (streams) => {
       result.streams = streams;
     },
@@ -1865,6 +1877,379 @@ windowMod.createMainWindow();
     "picker upgrade destroyed: late high batch dropped",
     thumbnailBatches(w).length,
     1,
+  );
+}
+
+// --- 28. one-click resume hint: exact match bypasses the picker -----------------------------
+
+const resumeHandler = ipcHandlers.get("screenPickerResume");
+const resumeEvent = (w) => ({ sender: w.webContents });
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  is("resume: handler registered", typeof resumeHandler, "function");
+  is(
+    "resume: wrong sender rejected",
+    resumeHandler(
+      { sender: {} },
+      { id: "screen:1", name: "S1", isFullScreen: true, audio: false },
+    ),
+    false,
+  );
+  const result = await openPicker();
+  is("resume: wrong sender did not arm", pickerPayloads(w).length, 1);
+  is("resume: normal picker still pending", result.streams, undefined);
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+}
+
+reset();
+shareAudioState.plan = (id) =>
+  id === "screen:1"
+    ? { kind: "system", device: "loopback" }
+    : { kind: "none", device: null };
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  is(
+    "resume: hint accepted",
+    resumeHandler(resumeEvent(w), {
+      id: "screen:1",
+      name: "S1",
+      isFullScreen: true,
+      audio: true,
+    }),
+    true,
+  );
+  const result = await openPicker(true);
+  is("resume: exact match shares source", result.streams.video.id, "screen:1");
+  is(
+    "resume: system audio honored when allowed",
+    result.streams.audio,
+    "loopback",
+  );
+  is("resume: no picker payload", pickerPayloads(w).length, 0);
+  is("resume: no thumbnail batches", thumbnailBatches(w).length, 0);
+  is("resume: enumeration skips icons and thumbnails", capturer.calls, [
+    {
+      types: ["screen", "window"],
+      fetchWindowIcons: false,
+      thumbnailSize: { width: 0, height: 0 },
+    },
+  ]);
+}
+
+for (const c of [
+  {
+    label: "saved audio false",
+    hintAudio: false,
+    audioRequested: true,
+    decision: { kind: "system", device: "loopback" },
+    want: undefined,
+  },
+  {
+    label: "request audio false",
+    hintAudio: true,
+    audioRequested: false,
+    decision: { kind: "app", device: "applicationLoopback:42" },
+    want: undefined,
+  },
+  {
+    label: "source audio none",
+    hintAudio: true,
+    audioRequested: true,
+    decision: { kind: "none", device: null },
+    want: undefined,
+  },
+  {
+    label: "app audio allowed",
+    hintAudio: true,
+    audioRequested: true,
+    decision: { kind: "app", device: "applicationLoopback:42" },
+    want: "applicationLoopback:42",
+  },
+]) {
+  reset();
+  shareAudioState.plan = () => c.decision;
+  pickerCapturer({ phase1: screenSources, phase2: screenSources });
+  windowMod.createMainWindow();
+  {
+    const w = win();
+    resumeHandler(resumeEvent(w), {
+      id: "screen:1",
+      name: "S1",
+      isFullScreen: true,
+      audio: c.hintAudio,
+    });
+    const result = await openPicker(c.audioRequested);
+    is(
+      `resume audio (${c.label}): source`,
+      result.streams.video.id,
+      "screen:1",
+    );
+    is(
+      `resume audio (${c.label}): streams.audio`,
+      result.streams.audio,
+      c.want,
+    );
+    is(`resume audio (${c.label}): no picker`, pickerPayloads(w).length, 0);
+  }
+}
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  resumeHandler(resumeEvent(w), {
+    id: "screen:2",
+    name: "S2-renamed",
+    isFullScreen: true,
+    audio: true,
+  });
+  const result = await openPicker();
+  is("resume fallback: picker payload sent", pickerPayloads(w).length, 1);
+  is("resume fallback: waits for picker answer", result.streams, undefined);
+  fireIpc("screenPickerCallback", {}, 0, false);
+  await flush();
+  is(
+    "resume fallback: picked source shares",
+    result.streams.video.id,
+    "screen:1",
+  );
+}
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  resumeHandler(resumeEvent(w), {
+    id: "screen:1",
+    name: "S1",
+    isFullScreen: false,
+    audio: false,
+  });
+  const result = await openPicker();
+  is(
+    "resume fallback: fullscreen mismatch uses picker",
+    pickerPayloads(w).length,
+    1,
+  );
+  is("resume fallback: mismatch pending", result.streams, undefined);
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+}
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  is(
+    "resume malformed: rejected",
+    resumeHandler(resumeEvent(w), {
+      id: "",
+      name: "S1",
+      isFullScreen: true,
+      audio: true,
+    }),
+    false,
+  );
+  const result = await openPicker();
+  is("resume malformed: normal picker used", pickerPayloads(w).length, 1);
+  is("resume malformed: pending", result.streams, undefined);
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+}
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  resumeHandler(resumeEvent(w), {
+    id: "screen:1",
+    name: "S1",
+    isFullScreen: true,
+    audio: false,
+  });
+  is(
+    "resume clear: null clears hint",
+    resumeHandler(resumeEvent(w), null),
+    true,
+  );
+  const result = await openPicker();
+  is("resume clear: normal picker used", pickerPayloads(w).length, 1);
+  is("resume clear: pending", result.streams, undefined);
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+}
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  resumeHandler(resumeEvent(w), {
+    id: "screen:1",
+    name: "S1",
+    isFullScreen: true,
+    audio: false,
+  });
+  const first = await openPicker();
+  is(
+    "resume one-shot: first request shares",
+    first.streams.video.id,
+    "screen:1",
+  );
+  const second = await openPicker();
+  is(
+    "resume one-shot: second request opens picker",
+    pickerPayloads(w).length,
+    1,
+  );
+  is("resume one-shot: second waits for answer", second.streams, undefined);
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+}
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  resumeHandler(resumeEvent(w), {
+    id: "screen:1",
+    name: "S1",
+    isFullScreen: true,
+    audio: false,
+  });
+  const realNow = Date.now;
+  Date.now = () => realNow() + 60_000;
+  let result;
+  try {
+    result = await openPicker();
+  } finally {
+    Date.now = realNow;
+  }
+  is("resume expired: hint ignored", pickerPayloads(w).length, 1);
+  is("resume expired: normal picker pending", result.streams, undefined);
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+}
+
+reset();
+{
+  const w = await (async () => {
+    const d = deferred();
+    capturer.plan = (options) =>
+      options.thumbnailSize.width === 0
+        ? d.promise
+        : Promise.resolve(screenSources);
+    windowMod.createMainWindow();
+    const w = win();
+    resumeHandler(resumeEvent(w), {
+      id: "screen:1",
+      name: "S1",
+      isFullScreen: true,
+      audio: true,
+    });
+    const result = {};
+    displayMedia.handler({ audioRequested: true }, (streams) => {
+      result.streams = streams;
+    });
+    w.destroyed = true;
+    d.resolve(screenSources);
+    await flush();
+    is("resume destroyed: callback cancelled", result.streams, null);
+    is("resume destroyed: no picker payload", pickerPayloads(w).length, 0);
+    is(
+      "resume destroyed: no listener",
+      ipcListenerCount("screenPickerCallback"),
+      0,
+    );
+    return w;
+  })();
+  void w;
+}
+
+reset();
+{
+  const first = deferred();
+  const second = deferred();
+  let calls = 0;
+  capturer.plan = (options) =>
+    options.thumbnailSize.width === 0
+      ? (calls += 1) === 1
+        ? first.promise
+        : second.promise
+      : Promise.resolve(screenSources);
+  windowMod.createMainWindow();
+  const w = win();
+  resumeHandler(resumeEvent(w), {
+    id: "screen:1",
+    name: "S1",
+    isFullScreen: true,
+    audio: false,
+  });
+  const firstResult = {};
+  const secondResult = {};
+  displayMedia.handler({ audioRequested: false }, (streams) => {
+    firstResult.streams = streams;
+  });
+  displayMedia.handler({ audioRequested: false }, (streams) => {
+    secondResult.streams = streams;
+  });
+  second.resolve(screenSources);
+  await flush();
+  is(
+    "resume superseded: second request opens picker",
+    pickerPayloads(w).length,
+    1,
+  );
+  first.resolve(screenSources);
+  await flush();
+  is("resume superseded: first answered cancelled", firstResult.streams, null);
+  is(
+    "resume superseded: second stays pending",
+    secondResult.streams,
+    undefined,
+  );
+  is("resume superseded: no extra picker payload", pickerPayloads(w).length, 1);
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+}
+
+reset();
+pickerCapturer({
+  phase1: [capSource({ id: "screen:1", name: "S1" })],
+  phase2: screenSources,
+});
+windowMod.createMainWindow();
+{
+  const w = win();
+  resumeHandler(resumeEvent(w), {
+    id: "screen:9",
+    name: "Nope",
+    isFullScreen: true,
+    audio: false,
+  });
+  const result = await openPicker();
+  is(
+    "resume single-source: shortcut still shares",
+    result.streams.video.id,
+    "screen:1",
+  );
+  is("resume single-source: no picker payload", pickerPayloads(w).length, 0);
+  is(
+    "resume single-source: no listener",
+    ipcListenerCount("screenPickerCallback"),
+    0,
   );
 }
 

@@ -181,6 +181,46 @@ export function isNewer(latest: string, current: string): boolean {
   return compareVersions(latest, current) > 0;
 }
 
+/** How fresh update-pending.json must be to mean "this launch is the relaunch". */
+export const UPDATE_RELAUNCH_MAX_AGE_MS = 10 * 60 * 1000;
+
+export interface UpdateRelaunchInfo {
+  relaunchedForUpdate: boolean;
+  at?: number;
+  from?: string;
+  to?: string;
+}
+
+/**
+ * Interpret the previous launch's update-pending.json for this launch. Only a
+ * marker written for the running version within the freshness window counts:
+ * a leftover marker from a failed restart (to differs) or an old/clock-skewed
+ * one must not make a normal launch look like an update relaunch. Covers
+ * in-app restarts, the startup updater and staged rollback (marker.to equals the
+ * relaunched version in all three).
+ */
+export function relaunchInfoFromMarker(
+  marker: unknown,
+  currentVersion: string,
+  now = Date.now(),
+): UpdateRelaunchInfo {
+  if (!marker || typeof marker !== "object")
+    return { relaunchedForUpdate: false };
+  const raw = marker as { from?: unknown; to?: unknown; at?: unknown };
+  const to = typeof raw.to === "string" ? raw.to.trim() : "";
+  const from = typeof raw.from === "string" ? raw.from.trim() : "";
+  const at = typeof raw.at === "number" ? raw.at : NaN;
+  if (!to || compareVersions(to, currentVersion) !== 0)
+    return { relaunchedForUpdate: false };
+  if (!Number.isFinite(at) || at <= 0) return { relaunchedForUpdate: false };
+  const age = now - at;
+  if (age < 0 || age > UPDATE_RELAUNCH_MAX_AGE_MS)
+    return { relaunchedForUpdate: false };
+  const info: UpdateRelaunchInfo = { relaunchedForUpdate: true, at, to };
+  if (from) info.from = from;
+  return info;
+}
+
 /** Highest-version full package across the feed; ties keep the first seen. */
 export function latestRelease(entries: ReleaseEntry[]): ReleaseEntry | null {
   let best: ReleaseEntry | null = null;

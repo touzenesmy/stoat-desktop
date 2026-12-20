@@ -31,6 +31,7 @@ import {
 import { writeStartupLog } from "./native/startupLog";
 import { initTray, refreshTrayMenu } from "./native/tray";
 import {
+  captureUpdateRelaunch,
   isInstallingUpdate,
   registerUpdateIpc,
   startUpdateChecks,
@@ -144,6 +145,10 @@ if (acquiredLock) {
     void (async () => {
       // create window and application contexts
       initDeepLinks();
+
+      // Remember whether this launch is an update/rollback relaunch before
+      // anything reconciles or clears update-pending.json.
+      captureUpdateRelaunch();
 
       // installed Windows build: show the updater window FIRST, check the
       // feed, download + verify + install, then launch Stoat. "exit" means the
