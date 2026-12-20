@@ -24,9 +24,10 @@
 //
 // Sections 12–22 cover the screen-share picker's two-phase enumeration: phase 1
 // sends the picker payload with no thumbnails (it is what removes the ~3 s
-// screenshot delay), phase 2 re-enumerates with real thumbnails and sends one
-// batch the page matches on requestId + id + name + isFullScreen. The scenarios
-// check the payload shape and registration, exact-match mapping (a renamed or
+// screenshot delay), phase 2 captures screens at 640x360 and windows at 320x180
+// in parallel, sends each exact-key batch as it lands, then one 640x360 window
+// upgrade only while the request is active. The scenarios check the payload
+// shape and registration, exact-match mapping per batch (a renamed or
 // newly-appeared source keeps its placeholder), the empty-batch skip, the
 // single-source shortcut, the settled drop after submit and cancel, the
 // superseded drop when a second picker opens, and the destroyed-window drop.
@@ -36,7 +37,10 @@
 // settles its open request. Section 22 covers the out-of-order case: an earlier
 // request whose phase-1 enumeration is still in flight when a newer one opens is
 // superseded before it registers, so its late answer must not register, show a
-// stale picker, or shortcut-share a stale source list.
+// stale picker, or shortcut-share a stale source list. Sections 26–27 cover the
+// progressive batches: screens-first/window-low order, the delayed high-res
+// upgrade while active, one compact timing log line without source names, and
+// dropping late progressive stages after cancel, supersede or owner destruction.
 // Sections 23–24 cover a window closing or being destroyed while phase 1 is
 // still enumerating: the request has not registered yet, settleAll on "closed"
 // cannot reach it and no newer request supersedes it, so the late answer fails
@@ -802,11 +806,51 @@ windowMod.createMainWindow();
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-const pickerCapturer = ({ phase1, phase2 }) => {
-  capturer.plan = (options) =>
-    options.thumbnailSize.width === 0
-      ? Promise.resolve(phase1)
-      : Promise.resolve(phase2);
+const isScreenSource = (source) => String(source.id).startsWith("screen:");
+const pickerCapturer = ({
+  phase1,
+  phase2,
+  screens,
+  windowsLow,
+  windowsHigh,
+}) => {
+  const capture = (raw, types) => {
+    const filter = (list) => {
+      const rows = list ?? [];
+      if (types.length !== 1) return rows;
+      return rows.filter((source) =>
+        types[0] === "screen"
+          ? isScreenSource(source)
+          : !isScreenSource(source),
+      );
+    };
+    if (raw && typeof raw.then === "function") return raw.then(filter);
+    return Promise.resolve(filter(raw));
+  };
+  capturer.plan = (options) => {
+    if (options.thumbnailSize.width === 0) return Promise.resolve(phase1);
+    const types = options.types ?? ["screen", "window"];
+    if (types.length === 1 && types[0] === "screen") {
+      return capture(screens !== undefined ? screens : phase2, types);
+    }
+    if (types.length === 1 && types[0] === "window") {
+      if (options.thumbnailSize.width >= 640) {
+        return capture(
+          windowsHigh !== undefined
+            ? windowsHigh
+            : windowsLow !== undefined
+              ? windowsLow
+              : phase2,
+          types,
+        );
+      }
+      return capture(
+        windowsLow !== undefined ? windowsLow : phase2,
+        types,
+      );
+    }
+    return capture(phase2, types);
+  };
 };
 
 const thumbFake = (jpeg) => ({
@@ -921,23 +965,55 @@ windowMod.createMainWindow();
   const w = win();
   await openPicker();
   const batches = thumbnailBatches(w);
-  is("picker: one thumbnail batch", batches.length, 1);
+  is("picker: three progressive thumbnail batches", batches.length, 3);
   is(
-    "picker: batch matches the payload requestId",
-    batches[0].requestId,
-    pickerPayloads(w)[0][0].requestId,
+    "picker: every batch matches the payload requestId",
+    batches.every((b) => b.requestId === pickerPayloads(w)[0][0].requestId),
+    true,
   );
   is(
-    "picker: thumbnails mapped by exact match",
+    "picker: screen batch maps exact matches at 640x360",
     batches[0].thumbnails.map((t) => [
       t.id,
       t.name,
       t.isFullScreen,
       t.image,
     ]),
+    [["screen:1", "S1", true, jpegUrl("jpeg1")]],
+  );
+  is(
+    "picker: window low batch maps exact matches at 320x180",
+    batches[1].thumbnails.map((t) => [
+      t.id,
+      t.name,
+      t.isFullScreen,
+      t.image,
+    ]),
+    [["window:abc", "Firefox", false, jpegUrl("jpeg3")]],
+  );
+  is(
+    "picker: window high batch repeats exact matches (upgrade)",
+    batches[2].thumbnails.map((t) => [
+      t.id,
+      t.name,
+      t.isFullScreen,
+      t.image,
+    ]),
+    [["window:abc", "Firefox", false, jpegUrl("jpeg3")]],
+  );
+  is(
+    "picker: capture sequence (phase 1, screen high, window low, window high)",
+    capturer.calls.map((call) => ({
+      types: call.types,
+      width: call.thumbnailSize.width,
+      height: call.thumbnailSize.height,
+      icons: call.fetchWindowIcons,
+    })),
     [
-      ["screen:1", "S1", true, jpegUrl("jpeg1")],
-      ["window:abc", "Firefox", false, jpegUrl("jpeg3")],
+      { types: ["screen", "window"], width: 0, height: 0, icons: true },
+      { types: ["screen"], width: 640, height: 360, icons: false },
+      { types: ["window"], width: 320, height: 180, icons: false },
+      { types: ["window"], width: 640, height: 360, icons: false },
     ],
   );
 }
@@ -951,6 +1027,11 @@ windowMod.createMainWindow();
   const w = win();
   await openPicker();
   is("picker: empty thumbnails send no batch", thumbnailBatches(w).length, 0);
+  is(
+    "picker: empty windows low skips the 640x360 upgrade",
+    capturer.calls.length,
+    3,
+  );
 }
 
 // --- 15. a single source skips the picker entirely ---------------------------------------------------
@@ -1033,11 +1114,16 @@ windowMod.createMainWindow();
   superseded.resolve([capSource({ id: "screen:1", name: "S1", thumbnail: "jpeg1" })]);
   await flush();
   const batches = thumbnailBatches(w);
-  is("picker supersede: only the newest batch sends", batches.length, 1);
+  is("picker supersede: only newest request batches send", batches.length, 3);
   is(
-    "picker supersede: batch is the newest request",
-    batches[0].requestId,
-    payloads.at(-1)[0].requestId,
+    "picker supersede: every batch is the newest request",
+    batches.every((b) => b.requestId === payloads.at(-1)[0].requestId),
+    true,
+  );
+  is(
+    "picker supersede: no old-request batch sends",
+    batches.every((b) => b.requestId !== oldRequestId),
+    true,
   );
 }
 
@@ -1383,11 +1469,11 @@ windowMod.createMainWindow();
     "screen:1",
   );
   const batches = thumbnailBatches(b);
-  is("picker recreated: fresh thumbnails send", batches.length, 1);
+  is("picker recreated: fresh thumbnails send", batches.length, 3);
   is(
-    "picker recreated: fresh batch is the fresh request",
-    batches[0].requestId,
-    pickerPayloads(b)[0][0].requestId,
+    "picker recreated: every fresh batch is the fresh request",
+    batches.every((entry) => entry.requestId === pickerPayloads(b)[0][0].requestId),
+    true,
   );
 }
 
@@ -1434,6 +1520,352 @@ windowMod.createMainWindow();
     0,
   );
   is("picker recreated multi: phase 2 never runs", capturer.calls.length, 1);
+}
+
+// --- 26. progressive thumbnails: screens first, window low, then high upgrade ---
+
+reset();
+const progPhase1 = deferred();
+const progScreens = deferred();
+const progLow = deferred();
+const progHigh = deferred();
+capturer.plan = (options) => {
+  if (options.thumbnailSize.width === 0) return progPhase1.promise;
+  if (options.types.length === 1 && options.types[0] === "screen") {
+    return progScreens.promise;
+  }
+  if (
+    options.types.length === 1 &&
+    options.types[0] === "window" &&
+    options.thumbnailSize.width === 320
+  ) {
+    return progLow.promise;
+  }
+  if (
+    options.types.length === 1 &&
+    options.types[0] === "window" &&
+    options.thumbnailSize.width === 640
+  ) {
+    return progHigh.promise;
+  }
+  return Promise.reject(new Error(`unexpected capture ${JSON.stringify(options)}`));
+};
+windowMod.createMainWindow();
+{
+  const w = win();
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => {
+    logs.push(args.join(" "));
+  };
+  try {
+    displayMedia.handler({ audioRequested: false }, () => {});
+    progPhase1.resolve(screenSources);
+    await flush();
+    is(
+      "picker progressive: payload opens before thumbnails",
+      pickerPayloads(w).length,
+      1,
+    );
+    is(
+      "picker progressive: screen high and window low start in parallel",
+      capturer.calls.map((call) => [
+        call.types.join(","),
+        call.thumbnailSize.width,
+      ]),
+      [
+        ["screen,window", 0],
+        ["screen", 640],
+        ["window", 320],
+      ],
+    );
+    is(
+      "picker progressive: no high upgrade before window low resolves",
+      capturer.calls.some(
+        (call) =>
+          call.types[0] === "window" && call.thumbnailSize.width === 640,
+      ),
+      false,
+    );
+    progScreens.resolve([
+      capSource({ id: "screen:1", name: "S1", thumbnail: "screen-shot" }),
+      capSource({ id: "screen:new", name: "S3", thumbnail: "screen-new" }),
+    ]);
+    await flush();
+    let batches = thumbnailBatches(w);
+    is(
+      "picker progressive: screens send first at full preview size",
+      batches.length,
+      1,
+    );
+    is(
+      "picker progressive: screen batch keeps exact matches only",
+      batches[0].thumbnails.map((t) => [t.id, t.image]),
+      [["screen:1", jpegUrl("screen-shot")]],
+    );
+    is(
+      "picker progressive: high upgrade still waits for window low",
+      capturer.calls.some(
+        (call) =>
+          call.types[0] === "window" && call.thumbnailSize.width === 640,
+      ),
+      false,
+    );
+    progLow.resolve([
+      capSource({ id: "window:abc", name: "Firefox", thumbnail: "low-shot" }),
+      capSource({ id: "window:new", name: "New app", thumbnail: "low-new" }),
+    ]);
+    await flush();
+    batches = thumbnailBatches(w);
+    is(
+      "picker progressive: window low batch sends before the upgrade",
+      batches.length,
+      2,
+    );
+    is(
+      "picker progressive: window low batch keeps exact matches only",
+      batches[1].thumbnails.map((t) => [t.id, t.image]),
+      [["window:abc", jpegUrl("low-shot")]],
+    );
+    is(
+      "picker progressive: low batch triggers one 640x360 window upgrade",
+      capturer.calls.filter(
+        (call) =>
+          call.types[0] === "window" && call.thumbnailSize.width === 640,
+      ).length,
+      1,
+    );
+    progHigh.resolve([
+      capSource({ id: "window:abc", name: "Firefox", thumbnail: "high-shot" }),
+      capSource({
+        id: "window:renamed",
+        name: "Elsewhere",
+        thumbnail: "high-new",
+      }),
+    ]);
+    await flush();
+    batches = thumbnailBatches(w);
+    is(
+      "picker progressive: high-res batch replaces the same-key card",
+      batches.length,
+      3,
+    );
+    is(
+      "picker progressive: high-res batch maps the exact key",
+      batches[2].thumbnails.map((t) => [t.id, t.image]),
+      [["window:abc", jpegUrl("high-shot")]],
+    );
+    is(
+      "picker progressive: all batches share the payload requestId",
+      batches.every(
+        (batch) => batch.requestId === pickerPayloads(w)[0][0].requestId,
+      ),
+      true,
+    );
+    const timingLines = logs.filter((line) =>
+      line.startsWith("[screen-picker] "),
+    );
+    is("picker progressive: timing line emitted once", timingLines.length, 1);
+    is(
+      "picker progressive: timing line has phases and counts, no names",
+      timingLines.every(
+        (line) =>
+          !/S1|S3|Firefox|Elsewhere|window:/.test(line) &&
+          /phase1=\d+ms first=\d+ms full=\d+ms sources=3/.test(line),
+      ),
+      true,
+    );
+    fireIpc("screenPickerCallback", {}, -1, false);
+  } finally {
+    console.log = originalLog;
+  }
+}
+
+// --- 27. progressive stages stay gated by request settlement / supersede / owner ---
+
+reset();
+const cancelPhase1 = deferred();
+const cancelScreens = deferred();
+const cancelLow = deferred();
+let cancelHighCalled = false;
+capturer.plan = (options) => {
+  if (options.thumbnailSize.width === 0) return cancelPhase1.promise;
+  if (options.types.length === 1 && options.types[0] === "screen") {
+    return cancelScreens.promise;
+  }
+  if (
+    options.types.length === 1 &&
+    options.types[0] === "window" &&
+    options.thumbnailSize.width === 320
+  ) {
+    return cancelLow.promise;
+  }
+  if (options.thumbnailSize.width === 640) cancelHighCalled = true;
+  return Promise.resolve([]);
+};
+windowMod.createMainWindow();
+{
+  const w = win();
+  const result = {};
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      result.streams = streams;
+    },
+  );
+  cancelPhase1.resolve(screenSources);
+  await flush();
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+  cancelScreens.resolve([
+    capSource({ id: "screen:1", name: "S1", thumbnail: "late-screen" }),
+  ]);
+  cancelLow.resolve([
+    capSource({ id: "window:abc", name: "Firefox", thumbnail: "late-low" }),
+  ]);
+  await flush();
+  is("picker progressive cancel: callback cancelled", result.streams, null);
+  is(
+    "picker progressive cancel: late progressive batches dropped",
+    thumbnailBatches(w).length,
+    0,
+  );
+  is("picker progressive cancel: high upgrade never starts", cancelHighCalled, false);
+}
+
+reset();
+const lateHigh = deferred();
+let phase1Opens = 0;
+let lowCaptures = 0;
+let highCaptures = 0;
+capturer.plan = (options) => {
+  if (options.thumbnailSize.width === 0) {
+    phase1Opens += 1;
+    return Promise.resolve(screenSources);
+  }
+  if (options.types.length === 1 && options.types[0] === "screen") {
+    return Promise.resolve([
+      capSource({
+        id: "screen:1",
+        name: "S1",
+        thumbnail: `screen-${phase1Opens}`,
+      }),
+    ]);
+  }
+  if (
+    options.types.length === 1 &&
+    options.types[0] === "window" &&
+    options.thumbnailSize.width === 320
+  ) {
+    lowCaptures += 1;
+    return Promise.resolve(
+      lowCaptures === 1
+        ? [
+            capSource({
+              id: "window:abc",
+              name: "Firefox",
+              thumbnail: "old-low",
+            }),
+          ]
+        : [],
+    );
+  }
+  if (
+    options.types.length === 1 &&
+    options.types[0] === "window" &&
+    options.thumbnailSize.width === 640
+  ) {
+    highCaptures += 1;
+    return highCaptures === 1 ? lateHigh.promise : Promise.resolve([]);
+  }
+  return Promise.resolve([]);
+};
+windowMod.createMainWindow();
+{
+  const w = win();
+  await openPicker();
+  const oldRequestId = pickerPayloads(w)[0][0].requestId;
+  is(
+    "picker upgrade supersede: first request sends screen and low batches",
+    thumbnailBatches(w).length,
+    2,
+  );
+  await openPicker();
+  const beforeLate = thumbnailBatches(w).length;
+  const newRequestId = pickerPayloads(w).at(-1)[0].requestId;
+  lateHigh.resolve([
+    capSource({ id: "window:abc", name: "Firefox", thumbnail: "old-high" }),
+  ]);
+  await flush();
+  const afterLate = thumbnailBatches(w);
+  is(
+    "picker upgrade supersede: late old high-res batch dropped",
+    afterLate.length,
+    beforeLate,
+  );
+  is(
+    "picker upgrade supersede: old high-res image never sent",
+    afterLate.some(
+      (batch) =>
+        batch.requestId === oldRequestId &&
+        batch.thumbnails.some((t) => t.image === jpegUrl("old-high")),
+    ),
+    false,
+  );
+  is(
+    "picker upgrade supersede: old request kept only its screen and low batches",
+    afterLate.filter((batch) => batch.requestId === oldRequestId).length,
+    2,
+  );
+  is(
+    "picker upgrade supersede: newest request batch is present",
+    afterLate.some((batch) => batch.requestId === newRequestId),
+    true,
+  );
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+}
+
+reset();
+const destroyHigh = deferred();
+capturer.plan = (options) => {
+  if (options.thumbnailSize.width === 0) return Promise.resolve(screenSources);
+  if (options.types.length === 1 && options.types[0] === "screen") {
+    return Promise.resolve([]);
+  }
+  if (
+    options.types.length === 1 &&
+    options.types[0] === "window" &&
+    options.thumbnailSize.width === 320
+  ) {
+    return Promise.resolve([
+      capSource({ id: "window:abc", name: "Firefox", thumbnail: "low-only" }),
+    ]);
+  }
+  if (
+    options.types.length === 1 &&
+    options.types[0] === "window" &&
+    options.thumbnailSize.width === 640
+  ) {
+    return destroyHigh.promise;
+  }
+  return Promise.resolve([]);
+};
+windowMod.createMainWindow();
+{
+  const w = win();
+  await openPicker();
+  is("picker upgrade destroyed: low batch sent", thumbnailBatches(w).length, 1);
+  w.destroyed = true;
+  destroyHigh.resolve([
+    capSource({ id: "window:abc", name: "Firefox", thumbnail: "late-high" }),
+  ]);
+  await flush();
+  is(
+    "picker upgrade destroyed: late high batch dropped",
+    thumbnailBatches(w).length,
+    1,
+  );
 }
 
 // --- cleanup -------------------------------------------------------------------------------

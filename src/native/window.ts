@@ -37,7 +37,8 @@ import { pidOfWindow } from "./winpid";
 export let mainWindow: BrowserWindow;
 
 // Screen-picker request epoch (see the display-media handler below). Phase 2
-// sends one batch of thumbnails for the picker that is open, so a late batch has
+// sends progressive thumbnail batches for the picker that is open (screens,
+// window low-res, then a window high-res upgrade), so every late batch/stage has
 // to be suppressed when the picker already answered (submit or cancel, any idx)
 // or a newer picker superseded it. Each open request is registered in
 // screenPickerState with its answer listener and its cancelled answer, and is
@@ -289,6 +290,7 @@ export function createMainWindow() {
       // No thumbnails: without this Electron captures a 150x150 screenshot of
       // every screen and every open window (which the picker never shows) before
       // it can answer, which is the ~3 s delay before the picker appears.
+      const pickerStartedAt = Date.now();
       const requestId = ++screenPickerRequestEpoch;
       // Invocation order defines "latest": phase 1 is asynchronous and an older
       // request may still be enumerating when this one opens — settleAll below
@@ -358,12 +360,31 @@ export function createMainWindow() {
             );
             return;
           }
+          // One compact timing line per picker open, for Windows measurements:
+          // timings and counts only, never source titles or names.
+          const timing = {
+            phase1: 0,
+            first: null as number | null,
+            full: null as number | null,
+          };
+          let timingLogged = false;
+          const logTiming = (fullState?: string) => {
+            if (timingLogged) return;
+            timingLogged = true;
+            const first = timing.first === null ? "-" : `${timing.first}ms`;
+            const full =
+              fullState ?? (timing.full === null ? "-" : `${timing.full}ms`);
+            console.log(
+              `[screen-picker] phase1=${timing.phase1}ms first=${first} full=${full} sources=${sources.length}`,
+            );
+          };
           beginScreenPickerRequest(
             requestId,
             (_, idx: number, wantsAudio: boolean) => {
               // The picker answered — submit or cancel: the request is settled
               // (its listener removed) and any thumbnail batch still in flight
               // is dropped before it sends.
+              logTiming("skipped");
               settleScreenPickerRequest(requestId, () => {
                 if (idx < 0 || idx >= sources.length) {
                   // Electron's documented cancel: null, not an empty object
@@ -378,7 +399,10 @@ export function createMainWindow() {
                 }
               });
             },
-            () => originalCallback(null),
+            () => {
+              logTiming("skipped");
+              originalCallback(null);
+            },
           );
           ownerWindow.webContents.send(
             "screenPicker",
@@ -410,60 +434,108 @@ export function createMainWindow() {
               };
             }),
           );
-          // Phase 2: real previews for the picker grid. The picker is already
-          // open by now (phase 1 skipped thumbnails), so this enumeration costs
-          // the user nothing but wall time; its batch only ever enriches cards.
-          // Exact match only: a source that vanished, closed or was renamed
-          // between the two enumerations keeps its placeholder — the entry is
-          // keyed on id + name + isFullScreen and never guessed by index.
-          desktopCapturer
-            .getSources({
-              types: ["screen", "window"],
-              fetchWindowIcons: false,
-              thumbnailSize: { width: 640, height: 360 },
-            })
-            .then((full) => {
-              if (!screenPickerRequestActive(requestId)) return; // settled or superseded
-              if (ownerWindow.isDestroyed()) return; // owner closed while thumbnails loaded
-              const phase1 = new Set(
-                sources.map(
-                  (source) =>
-                    `${source.id}
+          timing.phase1 = Date.now() - pickerStartedAt;
+          // Phase 2: progressive previews for the picker grid. The picker is
+          // already open by now (phase 1 skipped thumbnails), so these captures
+          // only ever enrich cards. Screens are few and fast, so capture them at
+          // the final 640x360 size immediately. Windows capture first at 320x180
+          // (a quarter of the pixels — fast enough for cards to appear promptly
+          // when many windows are open) and upgrade once to 640x360 only while
+          // this request is still active; a fast submit/cancel skips the upgrade.
+          // Every send is exact-match only: a source that vanished, closed or was
+          // renamed keeps its placeholder — keyed on id + name + isFullScreen,
+          // never guessed by index. No polling, caching or captures while closed.
+          const phase1Keys = new Set(
+            sources.map(
+              (source) =>
+                `${source.id}
 ${source.name}
 ${source.id.startsWith("screen")}`,
-                ),
-              );
-              const thumbnails: {
-                id: string;
-                name: string;
-                isFullScreen: boolean;
-                image: string;
-              }[] = [];
-              for (const source of full) {
-                if (source.thumbnail.isEmpty()) continue;
-                const key = `${source.id}
+            ),
+          );
+          const active = () =>
+            screenPickerRequestActive(requestId) && !ownerWindow.isDestroyed();
+          const sendThumbnails = (
+            captured: Electron.DesktopCapturerSource[],
+          ): number => {
+            if (!active()) return 0;
+            const thumbnails: {
+              id: string;
+              name: string;
+              isFullScreen: boolean;
+              image: string;
+            }[] = [];
+            for (const source of captured) {
+              if (source.thumbnail.isEmpty()) continue;
+              const key = `${source.id}
 ${source.name}
 ${source.id.startsWith("screen")}`;
-                if (!phase1.has(key)) continue;
-                // toDataURL() is PNG; toJPEG() returns a Buffer (the ~1-2 MB
-                // budget for ~20 sources is JPEG, not PNG).
-                const image = `data:image/jpeg;base64,${source.thumbnail
-                  .toJPEG(85)
-                  .toString("base64")}`;
-                thumbnails.push({
-                  id: source.id,
-                  name: source.name,
-                  isFullScreen: source.id.startsWith("screen"),
-                  image,
-                });
-              }
-              if (thumbnails.length === 0) return;
-              ownerWindow.webContents.send("screenPickerThumbnails", {
-                requestId,
-                thumbnails,
+              if (!phase1Keys.has(key)) continue;
+              // toDataURL() is PNG; toJPEG() returns a Buffer (the ~1-2 MB
+              // budget for ~20 sources is JPEG, not PNG).
+              const image = `data:image/jpeg;base64,${source.thumbnail
+                .toJPEG(85)
+                .toString("base64")}`;
+              thumbnails.push({
+                id: source.id,
+                name: source.name,
+                isFullScreen: source.id.startsWith("screen"),
+                image,
               });
-            })
-            .catch(() => {});
+            }
+            if (thumbnails.length === 0) return 0;
+            if (timing.first === null)
+              timing.first = Date.now() - pickerStartedAt;
+            ownerWindow.webContents.send("screenPickerThumbnails", {
+              requestId,
+              thumbnails,
+            });
+            return thumbnails.length;
+          };
+          if (!active()) return; // settled or closed between payload and captures
+          const hasScreens = sources.some((s) => s.id.startsWith("screen"));
+          const hasWindows = sources.some((s) => s.id.startsWith("window"));
+          const screensDone = hasScreens
+            ? desktopCapturer
+                .getSources({
+                  types: ["screen"],
+                  fetchWindowIcons: false,
+                  thumbnailSize: { width: 640, height: 360 },
+                })
+                .then((captured) => {
+                  sendThumbnails(captured);
+                })
+                .catch(() => {})
+            : Promise.resolve();
+          const windowsDone = hasWindows
+            ? desktopCapturer
+                .getSources({
+                  types: ["window"],
+                  fetchWindowIcons: false,
+                  thumbnailSize: { width: 320, height: 180 },
+                })
+                .then((captured) => {
+                  const sent = sendThumbnails(captured);
+                  if (sent === 0 || !active()) return;
+                  return desktopCapturer
+                    .getSources({
+                      types: ["window"],
+                      fetchWindowIcons: false,
+                      thumbnailSize: { width: 640, height: 360 },
+                    })
+                    .then((full) => {
+                      sendThumbnails(full);
+                    })
+                    .catch(() => {});
+                })
+                .catch(() => {})
+            : Promise.resolve();
+          Promise.all([screensDone, windowsDone]).then(() => {
+            if (timing.full === null) {
+              timing.full = Date.now() - pickerStartedAt;
+              logTiming();
+            }
+          });
         })
         .catch(() =>
           settleScreenPickerRequest(requestId, () => originalCallback(null)),

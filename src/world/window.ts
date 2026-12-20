@@ -120,12 +120,14 @@ contextBridge.exposeInMainWorld("native", {
   screenPickerCallback: (idx: number, audio: boolean) =>
     ipcRenderer.send("screenPickerCallback", idx, audio),
 
-  // fork: phase-2 picker thumbnails. One batch per picker open, sent after the
-  // picker is already on screen, carrying JPEG data URLs for the sources that
-  // still enumerate. The page matches on requestId + id + name + isFullScreen
-  // and keeps placeholders for anything unmatched; a batch is dropped when stale
-  // or after close. Returns the cleanup: unsubscribe on submit, cancel, close.
-  // Absent on older shells.
+  // fork: phase-2 picker thumbnails. Progressive batches per picker open, sent
+  // after the picker is already on screen, carrying JPEG data URLs for the
+  // sources that still enumerate (screens at 640x360, windows at 320x180 first,
+  // then a 640x360 window upgrade). The page matches on requestId + id + name +
+  // isFullScreen and keeps placeholders for anything unmatched; later batches
+  // overwrite earlier previews, and a batch is dropped when stale or after
+  // close. Returns the cleanup: unsubscribe on submit, cancel, close. Absent on
+  // older shells.
   onScreenPickerThumbnails: (
     onThumbnails: (batch: {
       requestId: number;
