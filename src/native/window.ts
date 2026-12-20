@@ -17,6 +17,14 @@ import windowIconAsset from "../../assets/desktop/icon.png?asset";
 import { config } from "./config";
 import { beginQuit, isQuitting } from "./quitState";
 import {
+  beginScreenPickerRequest,
+  noteScreenPickerRequestLatest,
+  screenPickerRequestActive,
+  screenPickerRequestSuperseded,
+  settleAllScreenPickerRequests,
+  settleScreenPickerRequest,
+} from "./screenPickerState";
+import {
   type AudioDecision,
   shareAudioFor,
   windowsBuildNumber,
@@ -27,6 +35,26 @@ import { pidOfWindow } from "./winpid";
 
 // global reference to main window
 export let mainWindow: BrowserWindow;
+
+// Screen-picker request epoch (see the display-media handler below). Phase 2
+// sends one batch of thumbnails for the picker that is open, so a late batch has
+// to be suppressed when the picker already answered (submit or cancel, any idx)
+// or a newer picker superseded it. Each open request is registered in
+// screenPickerState with its answer listener and its cancelled answer, and is
+// settled when the picker answers, when a newer request supersedes it, or when
+// the window closes. Phase 1 is asynchronous, so a slow request can still be
+// enumerating when a newer one arrives — settleAll cannot reach a request that
+// has not registered yet — and every invocation notes itself the latest request;
+// its phase-1 result checks it is still the latest before registering, showing
+// or sharing anything. The phase-1 result also checks the owner captured at
+// invocation is still alive: the owning window can close, be destroyed, or be
+// recreated while phase 1 enumerates, and settleAll on "closed" cannot reach a
+// request that has not registered yet — so the late answer fails open to
+// cancelled before any shortcut, registration or payload. Checks and sends use
+// the owner, never the module-global mainWindow: on macOS the window can be
+// closed and recreated mid-enumeration, and a late answer from the closed owner
+// must cancel even though a newer window already lives.
+let screenPickerRequestEpoch = 0;
 
 // currently in-use build
 /** True when --force-server was given but unusable; the startup log records it. */
@@ -234,9 +262,21 @@ export function createMainWindow() {
     }
   });
 
+  // A picker request belongs to the window whose picker it opened: when that
+  // window closes, its unanswered requests are settled (callbacks answer
+  // cancelled, listeners removed) instead of leaking into the next window.
+  mainWindow.on("closed", settleAllScreenPickerRequests);
+
   // Create display media request handler
   session.defaultSession.setDisplayMediaRequestHandler(
     (request, originalCallback) => {
+      // The request belongs to the window whose page opened it. On macOS the main
+      // window can be closed and recreated while phase 1 is enumerating — the
+      // module-global mainWindow then points at the new window — so capture the
+      // owner now: every liveness check and every picker or thumbnail send below
+      // uses it, and a late answer from a closed owner fails open to cancelled
+      // instead of registering or sharing against the window that outlived it.
+      const ownerWindow = mainWindow;
       const callback = async (streams: Electron.Streams) => {
         try {
           if (streams.video) await startVirtualMic();
@@ -249,6 +289,16 @@ export function createMainWindow() {
       // No thumbnails: without this Electron captures a 150x150 screenshot of
       // every screen and every open window (which the picker never shows) before
       // it can answer, which is the ~3 s delay before the picker appears.
+      const requestId = ++screenPickerRequestEpoch;
+      // Invocation order defines "latest": phase 1 is asynchronous and an older
+      // request may still be enumerating when this one opens — settleAll below
+      // only reaches requests that already registered, so the older request is
+      // still superseded here even though settleAll cannot see it.
+      noteScreenPickerRequestLatest(requestId);
+      // A new request supersedes any earlier one whose thumbnails are still in
+      // flight: settle the earlier request so its late batch is dropped and its
+      // display-media callback answers cancelled instead of lingering.
+      settleAllScreenPickerRequests();
       desktopCapturer
         .getSources({
           types: ["screen", "window"],
@@ -256,6 +306,26 @@ export function createMainWindow() {
           thumbnailSize: { width: 0, height: 0 },
         })
         .then((sources) => {
+          // Phase 1 can land after a newer invocation superseded this request:
+          // answer only this request's own display-media callback — no
+          // registration, no picker payload, and no single-source shortcut that
+          // would share a stale source list.
+          if (screenPickerRequestSuperseded(requestId)) {
+            originalCallback(null);
+            return;
+          }
+          // The owner can close, be destroyed, or be recreated while phase 1 was
+          // enumerating: settleAll on "closed" cannot reach a request that has
+          // not registered yet, and no newer request supersedes this one, so
+          // fail open to cancelled before any shortcut, registration or
+          // payload — the single-source shortcut below would otherwise share
+          // after the window is gone, the multi-source path would register and
+          // settle against a dead window, and on a macOS recreation the check
+          // must read the owner, not the global mainWindow (already the new one).
+          if (ownerWindow.isDestroyed()) {
+            originalCallback(null);
+            return;
+          }
           // One decision per source, made here and never by the page: the page
           // only reports whether the user ticked the sound box. A screen gets
           // Electron's system loopback, a window gets its own app's audio through
@@ -281,28 +351,36 @@ export function createMainWindow() {
               : { video: sources[idx] };
           // Shortcut for linux wayland.
           if (sources.length == 1) {
+            // No picker grid is shown, so no thumbnails are ever sent and no
+            // listener is registered: answer directly.
             callback(
               request.audioRequested ? streamsFor(0) : { video: sources[0] },
             );
             return;
           }
-          ipcMain.once(
-            "screenPickerCallback",
+          beginScreenPickerRequest(
+            requestId,
             (_, idx: number, wantsAudio: boolean) => {
-              if (idx < 0 || idx >= sources.length) {
-                // Electron's documented cancel: null, not an empty object
-                originalCallback(null);
-              } else {
-                // The page's flag can only withhold sound, never choose a source:
-                // a window share cannot be turned into system audio, and the
-                // device id below is the one computed above, not a page value.
-                callback(
-                  wantsAudio ? streamsFor(idx) : { video: sources[idx] },
-                );
-              }
+              // The picker answered — submit or cancel: the request is settled
+              // (its listener removed) and any thumbnail batch still in flight
+              // is dropped before it sends.
+              settleScreenPickerRequest(requestId, () => {
+                if (idx < 0 || idx >= sources.length) {
+                  // Electron's documented cancel: null, not an empty object
+                  originalCallback(null);
+                } else {
+                  // The page's flag can only withhold sound, never choose a source:
+                  // a window share cannot be turned into system audio, and the
+                  // device id below is the one computed above, not a page value.
+                  callback(
+                    wantsAudio ? streamsFor(idx) : { video: sources[idx] },
+                  );
+                }
+              });
             },
+            () => originalCallback(null),
           );
-          mainWindow.webContents.send(
+          ownerWindow.webContents.send(
             "screenPicker",
             sources.map((source, idx) => {
               // resize() returns a new image; the old code discarded it and sent
@@ -324,11 +402,72 @@ export function createMainWindow() {
                 // fork); "none" makes it submit false.
                 audio: audio[idx].kind,
                 image: image?.toDataURL(),
+                // Stable id and epoch so the page can match a thumbnail batch
+                // back to this exact entry (id + name + isFullScreen) and drop
+                // batches left over from an earlier picker open.
+                id: source.id,
+                requestId,
               };
             }),
           );
+          // Phase 2: real previews for the picker grid. The picker is already
+          // open by now (phase 1 skipped thumbnails), so this enumeration costs
+          // the user nothing but wall time; its batch only ever enriches cards.
+          // Exact match only: a source that vanished, closed or was renamed
+          // between the two enumerations keeps its placeholder — the entry is
+          // keyed on id + name + isFullScreen and never guessed by index.
+          desktopCapturer
+            .getSources({
+              types: ["screen", "window"],
+              fetchWindowIcons: false,
+              thumbnailSize: { width: 640, height: 360 },
+            })
+            .then((full) => {
+              if (!screenPickerRequestActive(requestId)) return; // settled or superseded
+              if (ownerWindow.isDestroyed()) return; // owner closed while thumbnails loaded
+              const phase1 = new Set(
+                sources.map(
+                  (source) =>
+                    `${source.id}
+${source.name}
+${source.id.startsWith("screen")}`,
+                ),
+              );
+              const thumbnails: {
+                id: string;
+                name: string;
+                isFullScreen: boolean;
+                image: string;
+              }[] = [];
+              for (const source of full) {
+                if (source.thumbnail.isEmpty()) continue;
+                const key = `${source.id}
+${source.name}
+${source.id.startsWith("screen")}`;
+                if (!phase1.has(key)) continue;
+                // toDataURL() is PNG; toJPEG() returns a Buffer (the ~1-2 MB
+                // budget for ~20 sources is JPEG, not PNG).
+                const image = `data:image/jpeg;base64,${source.thumbnail
+                  .toJPEG(85)
+                  .toString("base64")}`;
+                thumbnails.push({
+                  id: source.id,
+                  name: source.name,
+                  isFullScreen: source.id.startsWith("screen"),
+                  image,
+                });
+              }
+              if (thumbnails.length === 0) return;
+              ownerWindow.webContents.send("screenPickerThumbnails", {
+                requestId,
+                thumbnails,
+              });
+            })
+            .catch(() => {});
         })
-        .catch(() => originalCallback(null));
+        .catch(() =>
+          settleScreenPickerRequest(requestId, () => originalCallback(null)),
+        );
     },
     { useSystemPicker: true },
   );

@@ -21,6 +21,32 @@
 // recreates (or, when quitting, leaves) the main window the same way. The main
 // window is created with background throttling disabled and its remaining
 // webPreferences kept as configured.
+//
+// Sections 12–22 cover the screen-share picker's two-phase enumeration: phase 1
+// sends the picker payload with no thumbnails (it is what removes the ~3 s
+// screenshot delay), phase 2 re-enumerates with real thumbnails and sends one
+// batch the page matches on requestId + id + name + isFullScreen. The scenarios
+// check the payload shape and registration, exact-match mapping (a renamed or
+// newly-appeared source keeps its placeholder), the empty-batch skip, the
+// single-source shortcut, the settled drop after submit and cancel, the
+// superseded drop when a second picker opens, and the destroyed-window drop.
+// Sections 18–21 cover the request lifecycle: a superseded request's callback
+// answers cancelled and its listener is removed, one answer completes only the
+// latest request, a phase-1 failure answers cancelled, and closing the window
+// settles its open request. Section 22 covers the out-of-order case: an earlier
+// request whose phase-1 enumeration is still in flight when a newer one opens is
+// superseded before it registers, so its late answer must not register, show a
+// stale picker, or shortcut-share a stale source list.
+// Sections 23–24 cover a window closing or being destroyed while phase 1 is
+// still enumerating: the request has not registered yet, settleAll on "closed"
+// cannot reach it and no newer request supersedes it, so the late answer fails
+// open to cancelled.
+// Section 25 covers the macOS recreation case: window A closes while phase 1 is
+// still enumerating and createMainWindow() creates window B before it resolves.
+// The request belongs to the window whose page opened it — the owner captured at
+// invocation — so A's late answer fails open to cancelled even though B is
+// alive, nothing of A's reaches B (no payload, thumbnails, virtual mic or
+// listener), and a fresh request on B still works end to end.
 
 import { build } from "esbuild";
 import assert from "node:assert/strict";
@@ -53,6 +79,7 @@ const tmpRoot = fs.mkdtempSync(
 const createdWindows = [];
 const switches = new Set();
 const quitState = { quitting: false };
+const virtualMicState = { starts: 0 };
 const configState = {
   startMinimisedToTray: false,
   customFrame: false,
@@ -70,6 +97,7 @@ const setWindowState = (overrides) => {
 function reset() {
   switches.clear();
   quitState.quitting = false;
+  virtualMicState.starts = 0;
   configState.startMinimisedToTray = false;
   configState.customFrame = false;
   configState.minimiseToTray = false;
@@ -77,6 +105,9 @@ function reset() {
   configState.syncs = 0;
   configState.windowState = { ...DEFAULT_STATE };
   createdWindows.length = 0;
+  capturer.calls.length = 0;
+  capturer.plan = () => Promise.resolve([]);
+  ipcListeners.clear();
 }
 
 // --- fakes ----------------------------------------------------------------------
@@ -135,8 +166,10 @@ class FakeWindow {
     this.loadedUrl = null;
     this.webContents = Object.assign(emitter(), {
       sent: [],
-      send(channel) {
+      sentArgs: [],
+      send(channel, ...args) {
         this.sent.push(channel);
+        this.sentArgs.push({ channel, args });
       },
       reload() {},
       setZoomLevel() {},
@@ -260,9 +293,37 @@ class MenuItem {
 }
 
 const ipcHandlers = new Map();
+const ipcListeners = new Map();
+const addListener = (name, fn, once) => {
+  const list = ipcListeners.get(name) ?? [];
+  list.push({ fn, once });
+  ipcListeners.set(name, list);
+};
+// same semantics as emitter.emit: a copy is iterated and once-entries are
+// spliced out before the first call, so a listener may re-register during emit
+const fireIpc = (name, ...args) => {
+  const list = ipcListeners.get(name) ?? [];
+  for (const entry of [...list]) {
+    if (entry.once) {
+      const idx = list.indexOf(entry);
+      if (idx !== -1) list.splice(idx, 1);
+    }
+    entry.fn(...args);
+  }
+};
+const ipcListenerCount = (name) => (ipcListeners.get(name) ?? []).length;
 const ipcMain = {
-  on() {},
-  once() {},
+  on(name, fn) {
+    addListener(name, fn, false);
+  },
+  once(name, fn) {
+    addListener(name, fn, true);
+  },
+  removeListener(name, fn) {
+    const list = ipcListeners.get(name) ?? [];
+    const idx = list.findIndex((entry) => entry.fn === fn);
+    if (idx !== -1) list.splice(idx, 1);
+  },
   handle(name, fn) {
     ipcHandlers.set(name, fn);
   },
@@ -270,10 +331,22 @@ const ipcMain = {
 const nativeImage = {
   createFromDataURL: (dataUrl) => ({ dataUrl }),
 };
+const displayMedia = { handler: null, options: null };
 const session = {
-  defaultSession: { setDisplayMediaRequestHandler() {} },
+  defaultSession: {
+    setDisplayMediaRequestHandler(handler, options) {
+      displayMedia.handler = handler;
+      displayMedia.options = options;
+    },
+  },
 };
-const desktopCapturer = { getSources: async () => [] };
+const capturer = { calls: [], plan: () => Promise.resolve([]) };
+const desktopCapturer = {
+  getSources: (options) => {
+    capturer.calls.push(options);
+    return capturer.plan(options);
+  },
+};
 
 globalThis.__STOAT_STUB__ = {
   electron: {
@@ -288,6 +361,7 @@ globalThis.__STOAT_STUB__ = {
   },
   config: configState,
   quitState,
+  virtualMic: virtualMicState,
 };
 
 // --- bundle the modules under test ---------------------------------------------
@@ -351,7 +425,9 @@ export const windowsBuildNumber = () => 0;
 `,
     "stub:tray": `export const updateTrayMenu = () => {};
 `,
-    "stub:virtualMic": `export const startVirtualMic = async () => {};
+    "stub:virtualMic": `export const startVirtualMic = async () => {
+  globalThis.__STOAT_STUB__.virtualMic.starts += 1;
+};
 `,
     "stub:winpid": `export const pidOfWindow = () => 0;
 `,
@@ -720,6 +796,644 @@ windowMod.createMainWindow();
   is("popout focus (quitting): returns true", popoutFocus(), true);
   is("popout focus (quitting): no new window", createdWindows.length, 1);
   is("popout focus (quitting): not shown", w.shown, false);
+}
+
+// --- 12. the screen-share picker: two-phase enumeration ------------------------------------
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+const pickerCapturer = ({ phase1, phase2 }) => {
+  capturer.plan = (options) =>
+    options.thumbnailSize.width === 0
+      ? Promise.resolve(phase1)
+      : Promise.resolve(phase2);
+};
+
+const thumbFake = (jpeg) => ({
+  isEmpty: () => jpeg === null,
+  toJPEG: () => Buffer.from(jpeg ?? ""),
+});
+
+const capSource = ({ id, name, appIcon = null, thumbnail = null }) => ({
+  id,
+  name,
+  appIcon,
+  thumbnail: thumbFake(thumbnail),
+});
+
+const screenSources = [
+  capSource({ id: "screen:1", name: "S1" }),
+  capSource({ id: "screen:2", name: "S2" }),
+  capSource({ id: "window:abc", name: "Firefox" }),
+];
+
+const jpegUrl = (jpeg) =>
+  `data:image/jpeg;base64,${Buffer.from(jpeg).toString("base64")}`;
+
+const openPicker = async () => {
+  const result = {};
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      result.streams = streams;
+    },
+  );
+  await flush();
+  return result;
+};
+
+const pickerPayloads = (w) =>
+  w.webContents.sentArgs
+    .filter((entry) => entry.channel === "screenPicker")
+    .map((entry) => entry.args[0]);
+
+const thumbnailBatches = (w) =>
+  w.webContents.sentArgs
+    .filter((entry) => entry.channel === "screenPickerThumbnails")
+    .map((entry) => entry.args[0]);
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((r) => (resolve = r));
+  return { promise, resolve };
+};
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  is(
+    "picker: display media options",
+    displayMedia.options,
+    { useSystemPicker: true },
+  );
+  const result = await openPicker();
+  is(
+    "picker: phase 1 enumeration",
+    capturer.calls[0],
+    {
+      types: ["screen", "window"],
+      fetchWindowIcons: true,
+      thumbnailSize: { width: 0, height: 0 },
+    },
+  );
+  const payloads = pickerPayloads(w);
+  is("picker: one payload", payloads.length, 1);
+  is(
+    "picker: payload entries",
+    payloads[0].map((s) => [s.idx, s.name, s.isFullScreen, s.id, s.audio]),
+    [
+      [0, "S1", true, "screen:1", "none"],
+      [1, "S2", true, "screen:2", "none"],
+      [2, "Firefox", false, "window:abc", "none"],
+    ],
+  );
+  is(
+    "picker: one requestId across the payload",
+    new Set(payloads[0].map((s) => s.requestId)).size,
+    1,
+  );
+  is("picker: requestId is a number", typeof payloads[0][0].requestId, "number");
+  is(
+    "picker: no icons without appIcon",
+    payloads[0].every((s) => s.image === undefined),
+    true,
+  );
+  is("picker: no streams before an answer", result.streams, undefined);
+}
+
+// --- 13. phase 2 maps thumbnails by exact match ------------------------------------------------
+
+reset();
+pickerCapturer({
+  phase1: screenSources,
+  phase2: [
+    capSource({ id: "screen:1", name: "S1", thumbnail: "jpeg1" }),
+    capSource({ id: "screen:2", name: "S2-renamed", thumbnail: "jpeg2" }),
+    capSource({ id: "window:abc", name: "Firefox", thumbnail: "jpeg3" }),
+    capSource({ id: "window:new", name: "New app", thumbnail: "jpeg4" }),
+    capSource({ id: "screen:3", name: "S3", thumbnail: null }),
+  ],
+});
+windowMod.createMainWindow();
+{
+  const w = win();
+  await openPicker();
+  const batches = thumbnailBatches(w);
+  is("picker: one thumbnail batch", batches.length, 1);
+  is(
+    "picker: batch matches the payload requestId",
+    batches[0].requestId,
+    pickerPayloads(w)[0][0].requestId,
+  );
+  is(
+    "picker: thumbnails mapped by exact match",
+    batches[0].thumbnails.map((t) => [
+      t.id,
+      t.name,
+      t.isFullScreen,
+      t.image,
+    ]),
+    [
+      ["screen:1", "S1", true, jpegUrl("jpeg1")],
+      ["window:abc", "Firefox", false, jpegUrl("jpeg3")],
+    ],
+  );
+}
+
+// --- 14. an empty thumbnail batch is never sent ---------------------------------------------------
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  await openPicker();
+  is("picker: empty thumbnails send no batch", thumbnailBatches(w).length, 0);
+}
+
+// --- 15. a single source skips the picker entirely ---------------------------------------------------
+
+reset();
+pickerCapturer({
+  phase1: [capSource({ id: "screen:1", name: "S1" })],
+  phase2: screenSources,
+});
+windowMod.createMainWindow();
+{
+  const w = win();
+  const result = await openPicker();
+  is("picker shortcut: streams", result.streams.video.id, "screen:1");
+  is("picker shortcut: no audio streams", result.streams.audio, undefined);
+  is("picker shortcut: phase 2 never runs", capturer.calls.length, 1);
+  is("picker shortcut: no batches", thumbnailBatches(w).length, 0);
+}
+
+// --- 16. submit and cancel settle the request -------------------------------------------------------
+
+reset();
+const submitDeferred = deferred();
+pickerCapturer({ phase1: screenSources, phase2: submitDeferred.promise });
+windowMod.createMainWindow();
+{
+  const w = win();
+  const result = await openPicker();
+  fireIpc("screenPickerCallback", {}, 0, true);
+  await flush();
+  is("picker submit: streams", result.streams.video.id, "screen:1");
+  submitDeferred.resolve([capSource({ id: "screen:1", name: "S1", thumbnail: "jpeg1" })]);
+  await flush();
+  is("picker submit: late batch dropped", thumbnailBatches(w).length, 0);
+}
+
+reset();
+const cancelDeferred = deferred();
+pickerCapturer({ phase1: screenSources, phase2: cancelDeferred.promise });
+windowMod.createMainWindow();
+{
+  const w = win();
+  const result = await openPicker();
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+  is("picker cancel: null streams", result.streams, null);
+  cancelDeferred.resolve([capSource({ id: "screen:1", name: "S1", thumbnail: "jpeg1" })]);
+  await flush();
+  is("picker cancel: late batch dropped", thumbnailBatches(w).length, 0);
+}
+
+// --- 17. a second picker supersedes the first ---------------------------------------------------------
+
+reset();
+const superseded = deferred();
+pickerCapturer({ phase1: screenSources, phase2: superseded.promise });
+windowMod.createMainWindow();
+{
+  const w = win();
+  const first = await openPicker();
+  const oldRequestId = pickerPayloads(w)[0][0].requestId;
+  pickerCapturer({
+    phase1: screenSources,
+    phase2: screenSources.map((s) => ({ ...s, thumbnail: thumbFake("jpeg") })),
+  });
+  await openPicker();
+  is("picker supersede: old callback answered cancelled", first.streams, null);
+  is(
+    "picker supersede: only the newest listener remains",
+    ipcListenerCount("screenPickerCallback"),
+    1,
+  );
+  const payloads = pickerPayloads(w);
+  is("picker supersede: two payloads", payloads.length, 2);
+  is(
+    "picker supersede: requestIds differ",
+    payloads[0][0].requestId !== payloads[1][0].requestId,
+    true,
+  );
+  superseded.resolve([capSource({ id: "screen:1", name: "S1", thumbnail: "jpeg1" })]);
+  await flush();
+  const batches = thumbnailBatches(w);
+  is("picker supersede: only the newest batch sends", batches.length, 1);
+  is(
+    "picker supersede: batch is the newest request",
+    batches[0].requestId,
+    payloads.at(-1)[0].requestId,
+  );
+}
+
+// --- 18. one answer completes only the latest request -----------------------------------------------------
+
+reset();
+const answerDeferred = deferred();
+pickerCapturer({ phase1: screenSources, phase2: answerDeferred.promise });
+windowMod.createMainWindow();
+{
+  const w = win();
+  const first = await openPicker();
+  const second = await openPicker();
+  is("picker two opens: first answered cancelled", first.streams, null);
+  is("picker two opens: second pending", second.streams, undefined);
+  is(
+    "picker two opens: one listener",
+    ipcListenerCount("screenPickerCallback"),
+    1,
+  );
+  fireIpc("screenPickerCallback", {}, 1, false);
+  await flush();
+  is("picker one answer: latest acts", second.streams.video.id, "screen:2");
+  is("picker one answer: first stays cancelled", first.streams, null);
+  answerDeferred.resolve([]);
+  await flush();
+  is("picker one answer: late batch dropped", thumbnailBatches(w).length, 0);
+}
+
+// --- 19. a phase-1 failure answers the request cancelled --------------------------------------------------
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const first = await openPicker();
+  is("picker phase-1 failure: first pending", first.streams, undefined);
+  capturer.plan = () => Promise.reject(new Error("boom"));
+  const second = await openPicker();
+  is(
+    "picker phase-1 failure: second answered cancelled",
+    second.streams,
+    null,
+  );
+  is(
+    "picker phase-1 failure: no listener remains",
+    ipcListenerCount("screenPickerCallback"),
+    0,
+  );
+}
+
+// --- 20. closing the window settles its open request ------------------------------------------------------
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  const result = await openPicker();
+  is(
+    "picker window close: listener registered",
+    ipcListenerCount("screenPickerCallback"),
+    1,
+  );
+  w.close();
+  is(
+    "picker window close: listener removed",
+    ipcListenerCount("screenPickerCallback"),
+    0,
+  );
+  is("picker window close: callback answered cancelled", result.streams, null);
+}
+
+// --- 21. a destroyed window drops the batch too ---------------------------------------------------------
+
+reset();
+const deadDeferred = deferred();
+pickerCapturer({ phase1: screenSources, phase2: deadDeferred.promise });
+windowMod.createMainWindow();
+{
+  const w = win();
+  await openPicker();
+  w.destroyed = true;
+  deadDeferred.resolve([capSource({ id: "screen:1", name: "S1", thumbnail: "jpeg1" })]);
+  await flush();
+  is("picker dead window: batch dropped", thumbnailBatches(w).length, 0);
+}
+
+// --- 22. a late phase-1 answer is superseded before it registers --------------------------------------------------
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const raceA = deferred();
+  const raceB = deferred();
+  let phase1Calls = 0;
+  capturer.plan = (options) => {
+    if (options.thumbnailSize.width !== 0) return Promise.resolve([]);
+    phase1Calls += 1;
+    return phase1Calls === 1 ? raceA.promise : raceB.promise;
+  };
+  const resultA = {};
+  const resultB = {};
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      resultA.streams = streams;
+    },
+  );
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      resultB.streams = streams;
+    },
+  );
+  raceB.resolve(screenSources);
+  await flush();
+  const payloads = pickerPayloads(w);
+  is(
+    "picker race: only the latest request sends a payload",
+    payloads.length,
+    1,
+  );
+  is("picker race: earlier request still pending", resultA.streams, undefined);
+  is(
+    "picker race: latest request pending an answer",
+    resultB.streams,
+    undefined,
+  );
+  raceA.resolve(screenSources);
+  await flush();
+  is(
+    "picker race: superseded phase 1 answers cancelled",
+    resultA.streams,
+    null,
+  );
+  is(
+    "picker race: latest request stays pending",
+    resultB.streams,
+    undefined,
+  );
+  is(
+    "picker race: superseded request sends no payload",
+    payloads.length,
+    1,
+  );
+  is(
+    "picker race: superseded request registers nothing",
+    ipcListenerCount("screenPickerCallback"),
+    1,
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const raceA2 = deferred();
+  const raceB2 = deferred();
+  let phase1Calls2 = 0;
+  capturer.plan = (options) => {
+    if (options.thumbnailSize.width !== 0) return Promise.resolve([]);
+    phase1Calls2 += 1;
+    return phase1Calls2 === 1 ? raceA2.promise : raceB2.promise;
+  };
+  const resultA2 = {};
+  const resultB2 = {};
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      resultA2.streams = streams;
+    },
+  );
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      resultB2.streams = streams;
+    },
+  );
+  raceB2.resolve([capSource({ id: "screen:1", name: "S1" })]);
+  await flush();
+  is(
+    "picker race single: latest shortcut answers directly",
+    resultB2.streams.video.id,
+    "screen:1",
+  );
+  raceA2.resolve(screenSources);
+  await flush();
+  is(
+    "picker race single: superseded phase 1 answers cancelled",
+    resultA2.streams,
+    null,
+  );
+  is("picker race single: no payload is sent", pickerPayloads(w).length, 0);
+  is(
+    "picker race single: no listener is registered",
+    ipcListenerCount("screenPickerCallback"),
+    0,
+  );
+}
+
+// --- 23. the window closes during phase 1 -------------------------------------------------------------
+
+reset();
+const closingDeferred = deferred();
+capturer.plan = (options) =>
+  options.thumbnailSize.width === 0
+    ? closingDeferred.promise
+    : Promise.resolve(screenSources);
+windowMod.createMainWindow();
+{
+  const w = win();
+  const result = {};
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      result.streams = streams;
+    },
+  );
+  w.close();
+  closingDeferred.resolve([capSource({ id: "screen:1", name: "S1" })]);
+  await flush();
+  is("picker closing: callback answered cancelled", result.streams, null);
+  is("picker closing: no virtual mic", virtualMicState.starts, 0);
+  is("picker closing: no payload", pickerPayloads(w).length, 0);
+  is(
+    "picker closing: no listener",
+    ipcListenerCount("screenPickerCallback"),
+    0,
+  );
+  is("picker closing: phase 2 never runs", capturer.calls.length, 1);
+}
+
+// --- 24. the window is destroyed during phase 1 --------------------------------------------------------
+
+reset();
+const deadPhase1 = deferred();
+capturer.plan = (options) =>
+  options.thumbnailSize.width === 0
+    ? deadPhase1.promise
+    : Promise.resolve(screenSources);
+windowMod.createMainWindow();
+{
+  const w = win();
+  const result = {};
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      result.streams = streams;
+    },
+  );
+  w.destroyed = true;
+  deadPhase1.resolve(screenSources);
+  await flush();
+  is("picker destroyed: callback answered cancelled", result.streams, null);
+  is("picker destroyed: no virtual mic", virtualMicState.starts, 0);
+  is("picker destroyed: no payload", pickerPayloads(w).length, 0);
+  is(
+    "picker destroyed: no listener",
+    ipcListenerCount("screenPickerCallback"),
+    0,
+  );
+  is("picker destroyed: phase 2 never runs", capturer.calls.length, 1);
+}
+
+// --- 25. the window is recreated during phase 1 ---------------------------------------------------
+
+reset();
+const recreatedPhase1 = deferred();
+capturer.plan = (options) =>
+  options.thumbnailSize.width === 0
+    ? recreatedPhase1.promise
+    : Promise.resolve(screenSources);
+windowMod.createMainWindow();
+{
+  const a = win();
+  const oldResult = {};
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      oldResult.streams = streams;
+    },
+  );
+  a.close();
+  windowMod.createMainWindow();
+  const b = win();
+  recreatedPhase1.resolve([capSource({ id: "screen:1", name: "S1" })]);
+  await flush();
+  is(
+    "picker recreated: old callback answered cancelled",
+    oldResult.streams,
+    null,
+  );
+  is("picker recreated: no virtual mic", virtualMicState.starts, 0);
+  is(
+    "picker recreated: no payload on the old window",
+    pickerPayloads(a).length,
+    0,
+  );
+  is(
+    "picker recreated: no payload on the new window",
+    pickerPayloads(b).length,
+    0,
+  );
+  is(
+    "picker recreated: no listener",
+    ipcListenerCount("screenPickerCallback"),
+    0,
+  );
+  is("picker recreated: phase 2 never runs", capturer.calls.length, 1);
+
+  // a fresh request on the new window still works end to end
+  capturer.plan = (options) =>
+    options.thumbnailSize.width === 0
+      ? Promise.resolve(screenSources)
+      : Promise.resolve(
+          screenSources.map((s) => ({ ...s, thumbnail: thumbFake("jpeg") })),
+        );
+  const freshResult = {};
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      freshResult.streams = streams;
+    },
+  );
+  await flush();
+  is(
+    "picker recreated: fresh request sends a payload",
+    pickerPayloads(b).length,
+    1,
+  );
+  is(
+    "picker recreated: fresh request registers",
+    ipcListenerCount("screenPickerCallback"),
+    1,
+  );
+  fireIpc("screenPickerCallback", {}, 0, false);
+  await flush();
+  is(
+    "picker recreated: fresh request shares",
+    freshResult.streams.video.id,
+    "screen:1",
+  );
+  const batches = thumbnailBatches(b);
+  is("picker recreated: fresh thumbnails send", batches.length, 1);
+  is(
+    "picker recreated: fresh batch is the fresh request",
+    batches[0].requestId,
+    pickerPayloads(b)[0][0].requestId,
+  );
+}
+
+reset();
+const recreatedPhase1Multi = deferred();
+capturer.plan = (options) =>
+  options.thumbnailSize.width === 0
+    ? recreatedPhase1Multi.promise
+    : Promise.resolve(screenSources);
+windowMod.createMainWindow();
+{
+  const a = win();
+  const oldResult = {};
+  displayMedia.handler(
+    { audioRequested: false },
+    (streams) => {
+      oldResult.streams = streams;
+    },
+  );
+  a.close();
+  windowMod.createMainWindow();
+  const b = win();
+  recreatedPhase1Multi.resolve(screenSources);
+  await flush();
+  is(
+    "picker recreated multi: old callback answered cancelled",
+    oldResult.streams,
+    null,
+  );
+  is(
+    "picker recreated multi: no payload on the new window",
+    pickerPayloads(b).length,
+    0,
+  );
+  is(
+    "picker recreated multi: no thumbnail batch",
+    thumbnailBatches(b).length,
+    0,
+  );
+  is("picker recreated multi: no virtual mic", virtualMicState.starts, 0);
+  is(
+    "picker recreated multi: no listener",
+    ipcListenerCount("screenPickerCallback"),
+    0,
+  );
+  is("picker recreated multi: phase 2 never runs", capturer.calls.length, 1);
 }
 
 // --- cleanup -------------------------------------------------------------------------------

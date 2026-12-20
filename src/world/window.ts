@@ -105,6 +105,11 @@ contextBridge.exposeInMainWorld("native", {
         // ("none"). Absent on older shells.
         audio?: "system" | "app" | "none";
         image?: string;
+        // Stable per-source id (the desktopCapturer id) and the picker-request
+        // epoch, so a thumbnail batch can be matched back to the entry it
+        // enriches. Absent on older shells.
+        id?: string;
+        requestId?: number;
       }[],
     ) => void,
   ) => {
@@ -114,6 +119,29 @@ contextBridge.exposeInMainWorld("native", {
   },
   screenPickerCallback: (idx: number, audio: boolean) =>
     ipcRenderer.send("screenPickerCallback", idx, audio),
+
+  // fork: phase-2 picker thumbnails. One batch per picker open, sent after the
+  // picker is already on screen, carrying JPEG data URLs for the sources that
+  // still enumerate. The page matches on requestId + id + name + isFullScreen
+  // and keeps placeholders for anything unmatched; a batch is dropped when stale
+  // or after close. Returns the cleanup: unsubscribe on submit, cancel, close.
+  // Absent on older shells.
+  onScreenPickerThumbnails: (
+    onThumbnails: (batch: {
+      requestId: number;
+      thumbnails: {
+        id: string;
+        name: string;
+        isFullScreen: boolean;
+        image: string;
+      }[];
+    }) => void,
+  ) => {
+    const listener = (_: unknown, batch: Parameters<typeof onThumbnails>[0]) =>
+      onThumbnails(batch);
+    ipcRenderer.on("screenPickerThumbnails", listener);
+    return () => void ipcRenderer.off("screenPickerThumbnails", listener);
+  },
 
   // fork: pop-out screen-share windows. The renderer opens its own
   // same-origin `stoat-popout-<sid>` about:blank window per stream and writes
