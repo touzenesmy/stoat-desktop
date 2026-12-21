@@ -130,10 +130,12 @@ contextBridge.exposeInMainWorld("native", {
     ipcRenderer.send("screenPickerCallback", idx, audio),
 
   // fork: one-shot hint for resuming the last screen-share source without
-  // reopening the picker. The shell consumes it on the next display-media
-  // request (exact id + name + isFullScreen match) or drops it on cancel/expiry;
-  // `null` clears it. Resolves false on invalid input/wrong window. Absent on
-  // older shells.
+  // reopening the picker. The shell accepts it only when it matches the last
+  // source the user actually shared (persisted across an update relaunch) and
+  // consumes it on the next display-media request (exact id + name + isFullScreen
+  // match) or drops it on cancel/expiry; `null` clears it. Resolves false on
+  // invalid input, wrong window, or a hint for any other source. Absent on older
+  // shells.
   screenPickerResume: (
     hint: {
       id: string;

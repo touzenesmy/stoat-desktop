@@ -119,6 +119,13 @@ function reset() {
   capturer.calls.length = 0;
   capturer.plan = () => Promise.resolve([]);
   ipcListeners.clear();
+  try {
+    fs.rmSync(path.join(tmpRoot, "userdata", "last-shared-source.json"), {
+      force: true,
+    });
+  } catch {
+    /* no prior record */
+  }
 }
 
 // --- fakes ----------------------------------------------------------------------
@@ -283,6 +290,8 @@ const app = {
   commandLine: {
     hasSwitch: (name) => switches.has(name),
   },
+  getPath: (name) =>
+    path.join(tmpRoot, "userdata", name === "userData" ? "" : String(name)),
   on() {},
   quit() {},
 };
@@ -896,6 +905,22 @@ const openPicker = async (audioRequested = false) => {
   );
   await flush();
   return result;
+};
+
+const LAST_SHARED_PATH = path.join(tmpRoot, "userdata", "last-shared-source.json");
+
+// Perform one real picker share so the shell records the last actually-shared
+// source, then clear the picker trace so the following resume assertions see
+// only the request under test.
+const seedLastShared = async (w, idx = 0) => {
+  const seeded = await openPicker();
+  fireIpc("screenPickerCallback", {}, idx, false);
+  await flush();
+  await flush();
+  w.webContents.sent.length = 0;
+  w.webContents.sentArgs.length = 0;
+  capturer.calls.length = 0;
+  return seeded;
 };
 
 const pickerPayloads = (w) =>
@@ -1915,6 +1940,7 @@ pickerCapturer({ phase1: screenSources, phase2: screenSources });
 windowMod.createMainWindow();
 {
   const w = win();
+  await seedLastShared(w);
   is(
     "resume: hint accepted",
     resumeHandler(resumeEvent(w), {
@@ -1979,6 +2005,7 @@ for (const c of [
   windowMod.createMainWindow();
   {
     const w = win();
+    await seedLastShared(w);
     resumeHandler(resumeEvent(w), {
       id: "screen:1",
       name: "S1",
@@ -2005,12 +2032,14 @@ pickerCapturer({ phase1: screenSources, phase2: screenSources });
 windowMod.createMainWindow();
 {
   const w = win();
-  resumeHandler(resumeEvent(w), {
+  await seedLastShared(w);
+  const accepted = resumeHandler(resumeEvent(w), {
     id: "screen:2",
     name: "S2-renamed",
     isFullScreen: true,
     audio: true,
   });
+  is("resume fallback: hint for a source other than the last shared is rejected", accepted, false);
   const result = await openPicker();
   is("resume fallback: picker payload sent", pickerPayloads(w).length, 1);
   is("resume fallback: waits for picker answer", result.streams, undefined);
@@ -2028,6 +2057,7 @@ pickerCapturer({ phase1: screenSources, phase2: screenSources });
 windowMod.createMainWindow();
 {
   const w = win();
+  await seedLastShared(w);
   resumeHandler(resumeEvent(w), {
     id: "screen:1",
     name: "S1",
@@ -2072,12 +2102,17 @@ pickerCapturer({ phase1: screenSources, phase2: screenSources });
 windowMod.createMainWindow();
 {
   const w = win();
-  resumeHandler(resumeEvent(w), {
-    id: "screen:1",
-    name: "S1",
-    isFullScreen: true,
-    audio: false,
-  });
+  await seedLastShared(w);
+  is(
+    "resume clear: matching hint accepted before clear",
+    resumeHandler(resumeEvent(w), {
+      id: "screen:1",
+      name: "S1",
+      isFullScreen: true,
+      audio: false,
+    }),
+    true,
+  );
   is(
     "resume clear: null clears hint",
     resumeHandler(resumeEvent(w), null),
@@ -2095,6 +2130,7 @@ pickerCapturer({ phase1: screenSources, phase2: screenSources });
 windowMod.createMainWindow();
 {
   const w = win();
+  await seedLastShared(w);
   resumeHandler(resumeEvent(w), {
     id: "screen:1",
     name: "S1",
@@ -2123,6 +2159,7 @@ pickerCapturer({ phase1: screenSources, phase2: screenSources });
 windowMod.createMainWindow();
 {
   const w = win();
+  await seedLastShared(w);
   resumeHandler(resumeEvent(w), {
     id: "screen:1",
     name: "S1",
@@ -2146,13 +2183,15 @@ windowMod.createMainWindow();
 reset();
 {
   const w = await (async () => {
+    capturer.plan = () => Promise.resolve(screenSources);
+    windowMod.createMainWindow();
+    const w = win();
+    await seedLastShared(w);
     const d = deferred();
     capturer.plan = (options) =>
       options.thumbnailSize.width === 0
         ? d.promise
         : Promise.resolve(screenSources);
-    windowMod.createMainWindow();
-    const w = win();
     resumeHandler(resumeEvent(w), {
       id: "screen:1",
       name: "S1",
@@ -2182,6 +2221,10 @@ reset();
 {
   const first = deferred();
   const second = deferred();
+  capturer.plan = () => Promise.resolve(screenSources);
+  windowMod.createMainWindow();
+  const w = win();
+  await seedLastShared(w);
   let calls = 0;
   capturer.plan = (options) =>
     options.thumbnailSize.width === 0
@@ -2189,8 +2232,6 @@ reset();
         ? first.promise
         : second.promise
       : Promise.resolve(screenSources);
-  windowMod.createMainWindow();
-  const w = win();
   resumeHandler(resumeEvent(w), {
     id: "screen:1",
     name: "S1",
@@ -2251,6 +2292,91 @@ windowMod.createMainWindow();
     ipcListenerCount("screenPickerCallback"),
     0,
   );
+}
+
+// --- 29. preselect hints are bound to the last actually-shared source ----------------------
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  is(
+    "preselect forged: hint before any share is rejected",
+    resumeHandler(resumeEvent(w), {
+      id: "screen:1",
+      name: "S1",
+      isFullScreen: true,
+      audio: true,
+    }),
+    false,
+  );
+  const result = await openPicker();
+  is("preselect forged: normal picker opens", pickerPayloads(w).length, 1);
+  is("preselect forged: waits for picker answer", result.streams, undefined);
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+}
+
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w = win();
+  await seedLastShared(w, 0);
+  is(
+    "preselect forged: hint for a different source than the last shared is rejected",
+    resumeHandler(resumeEvent(w), {
+      id: "screen:2",
+      name: "S2",
+      isFullScreen: true,
+      audio: true,
+    }),
+    false,
+  );
+  const result = await openPicker();
+  is("preselect forged: different source opens the picker", pickerPayloads(w).length, 1);
+  is("preselect forged: different source pending", result.streams, undefined);
+  fireIpc("screenPickerCallback", {}, -1, false);
+  await flush();
+}
+
+// Persistence across a window recreation (the update-relaunch path): the last
+// shared source is in userData, not per-window memory.
+reset();
+pickerCapturer({ phase1: screenSources, phase2: screenSources });
+windowMod.createMainWindow();
+{
+  const w1 = win();
+  await seedLastShared(w1, 0);
+  const stored = JSON.parse(fs.readFileSync(LAST_SHARED_PATH, "utf8"));
+  is(
+    "preselect persistence: last shared source recorded with id/name/fullscreen/timestamp",
+    [
+      stored.id,
+      stored.name,
+      stored.isFullScreen,
+      typeof stored.at === "number" && Date.now() - stored.at < 10000,
+    ],
+    ["screen:1", "S1", true, true],
+  );
+  windowMod.createMainWindow();
+  const w2 = win();
+  capturer.calls.length = 0;
+  is(
+    "preselect persistence: matching hint accepted after window recreation",
+    resumeHandler(resumeEvent(w2), {
+      id: "screen:1",
+      name: "S1",
+      isFullScreen: true,
+      audio: false,
+    }),
+    true,
+  );
+  const result = await openPicker();
+  is("preselect persistence: shares the last source after recreation", result.streams.video.id, "screen:1");
+  is("preselect persistence: no picker payload after recreation", pickerPayloads(w2).length, 0);
+  is("preselect persistence: no capturer calls after recreation", capturer.calls.length, 1);
 }
 
 // --- cleanup -------------------------------------------------------------------------------

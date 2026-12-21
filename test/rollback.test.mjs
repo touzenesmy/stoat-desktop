@@ -22,7 +22,10 @@ const { outputFiles } = await build({
 const {
   cleanupRollbackLeftovers,
   commitRollbackStage,
+  compareAppDirs,
+  newerAppDirs,
   releaseLine,
+  verifyRollbackCleanup,
 } = await import(
   "data:text/javascript;base64," +
     Buffer.from(outputFiles[0].text).toString("base64")
@@ -230,6 +233,123 @@ is(
   fs.existsSync(path.join(tmpRoot, "missing")),
   false,
 );
+
+// --- verifyRollbackCleanup: newer app dirs, retries, locked files, logging ----------------
+
+is("app version compare: newer patch", compareAppDirs("app-1.7.5", "app-1.7.3") > 0, true);
+is("app version compare: numeric minor", compareAppDirs("app-1.10.0", "app-1.9.9") > 0, true);
+is("app version compare: older", compareAppDirs("app-1.7.3", "app-1.7.5") < 0, true);
+is("app version compare: unparseable names are equal", compareAppDirs("app-junk", "app-1.7.5"), 0);
+
+const makeFakeRollbackFs = ({ appDirs, marked = [], locked = null, failFirst = 0 }) => {
+  const paths = new Set(["/vroot"]);
+  for (const name of appDirs) {
+    paths.add("/vroot/" + name);
+    if (marked.includes(name)) paths.add("/vroot/" + name + "/.not-finished");
+  }
+  const calls = { rm: [], readdir: 0 };
+  let failuresLeft = failFirst;
+  const isDir = (p) => paths.has(p) && !p.endsWith("/.not-finished");
+  const busy = () => Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+  return {
+    paths,
+    calls,
+    fs: {
+      readdirSync(p) {
+        calls.readdir += 1;
+        if (!paths.has(p)) throw new Error("ENOENT");
+        const names = new Set();
+        for (const x of paths) {
+          if (!x.startsWith(p + "/")) continue;
+          names.add(x.slice(p.length + 1).split("/")[0]);
+        }
+        return [...names];
+      },
+      statSync(p) {
+        if (!isDir(p)) throw new Error("ENOENT");
+        return { isDirectory: () => true };
+      },
+      existsSync(p) {
+        return paths.has(p);
+      },
+      rmSync(p) {
+        calls.rm.push(p);
+        if (locked && p.endsWith(locked)) throw busy();
+        if (failuresLeft > 0) { failuresLeft -= 1; throw busy(); }
+        for (const x of [...paths]) if (x === p || x.startsWith(p + "/")) paths.delete(x);
+      },
+    },
+  };
+};
+
+// Success path: a marked newer directory is removed on the first attempt.
+{
+  const fake = makeFakeRollbackFs({ appDirs: ["app-1.7.3", "app-1.7.5"], marked: ["app-1.7.5"] });
+  const sleeps = [];
+  const logs = { info: [], error: [] };
+  const result = await verifyRollbackCleanup("/vroot", "app-1.7.3", {
+    fs: fake.fs,
+    delaysMs: [5, 10],
+    sleep: async (ms) => { sleeps.push(ms); },
+    log: { info: (m) => logs.info.push(m), error: (m) => logs.error.push(m) },
+  });
+  is("verify cleanup success: ok on first attempt",
+    [result.ok, result.attempts, result.remaining, result.errors], [true, 1, [], []]);
+  is("verify cleanup success: newer dir removed, current kept",
+    [fake.paths.has("/vroot/app-1.7.5"), fake.paths.has("/vroot/app-1.7.3")], [false, true]);
+  is("verify cleanup success: no retry sleeps or errors", [sleeps, logs.error], [[], []]);
+}
+
+// Leftover newer folder detected + retried: first removal fails (locked for a
+// moment), the bounded retry succeeds and logs the failure + recovery.
+{
+  const fake = makeFakeRollbackFs({ appDirs: ["app-1.7.3", "app-1.7.5"], marked: ["app-1.7.5"], failFirst: 1 });
+  const sleeps = [];
+  const logs = { info: [], error: [] };
+  const result = await verifyRollbackCleanup("/vroot", "app-1.7.3", {
+    fs: fake.fs,
+    delaysMs: [7, 14],
+    sleep: async (ms) => { sleeps.push(ms); },
+    log: { info: (m) => logs.info.push(m), error: (m) => logs.error.push(m) },
+  });
+  is("verify cleanup retried: succeeds on second attempt",
+    [result.ok, result.attempts, result.remaining], [true, 2, []]);
+  is("verify cleanup retried: one bounded backoff sleep", sleeps, [7]);
+  is("verify cleanup retried: newer dir gone", fake.paths.has("/vroot/app-1.7.5"), false);
+  is("verify cleanup retried: failure and recovery logged",
+    [logs.error.some((m) => /cannot remove app-1\.7\.5/.test(m)),
+      logs.error.some((m) => /left newer app directories/.test(m)),
+      logs.info.some((m) => /verified after 2 attempt/.test(m))],
+    [true, true, true]);
+}
+
+// Locked file path: every removal attempt fails; all bounded retries run and the
+// final failure is logged loudly (not swallowed).
+{
+  const fake = makeFakeRollbackFs({ appDirs: ["app-1.7.3", "app-1.7.5"], marked: ["app-1.7.5"], locked: "app-1.7.5" });
+  const sleeps = [];
+  const logs = { info: [], error: [] };
+  const result = await verifyRollbackCleanup("/vroot", "app-1.7.3", {
+    fs: fake.fs,
+    delaysMs: [3, 6, 9],
+    sleep: async (ms) => { sleeps.push(ms); },
+    log: { info: (m) => logs.info.push(m), error: (m) => logs.error.push(m) },
+  });
+  is("verify cleanup locked: reports failure after bounded retries",
+    [result.ok, result.attempts, result.remaining], [false, 4, ["app-1.7.5"]]);
+  is("verify cleanup locked: all backoffs used", sleeps, [3, 6, 9]);
+  is("verify cleanup locked: directory still present", fake.paths.has("/vroot/app-1.7.5"), true);
+  is("verify cleanup locked: loud final error includes path and cause",
+    logs.error.some((m) => /FAILED/.test(m) && /app-1\.7\.5/.test(m) && /EBUSY/.test(m)), true);
+  is("verify cleanup locked: each failed removal recorded", result.errors.length, 4);
+}
+
+// newerAppDirs lists only newer app-* directories that exist.
+{
+  const fake = makeFakeRollbackFs({ appDirs: ["app-1.7.3", "app-1.7.5", "app-1.7.4", "packages"] });
+  is("newerAppDirs lists only directories newer than the current build",
+    newerAppDirs("/vroot", "app-1.7.3", fake.fs).sort(), ["app-1.7.4", "app-1.7.5"]);
+}
 
 fs.rmSync(tmpRoot, { recursive: true, force: true });
 

@@ -30,7 +30,7 @@ import { app, autoUpdater, BrowserWindow, ipcMain, shell } from "electron";
 import { config } from "./config";
 import { extractNupkg } from "./nupkg";
 import { beginQuit, cancelQuit } from "./quitState";
-import { cleanupRollbackLeftovers, commitRollbackStage } from "./rollback";
+import { commitRollbackStage, verifyRollbackCleanup } from "./rollback";
 import {
   hasErrorLine,
   lastSection,
@@ -1160,15 +1160,25 @@ export function startUpdateChecks(onChangeCallback?: () => void): void {
     const root = installRoot();
     if (root && fs.existsSync(path.join(root, "Update.exe"))) {
       updatesSupported = true;
-      // a completed rollback leaves the older app dirs marked .not-finished for
-      // the root stub; the new build removes them once it is running
+      // Squirrel 2.0.1's StubExecutable starts the highest-numbered app-*
+      // folder and reads no marker; the rollback holds once the older build's
+      // first start (Update.exe --processStart reading RELEASES) removes the
+      // newer folders, and that cleanup is best-effort. Markers are only for
+      // this sweep. Verify no newer app-* folder remains (bounded retries,
+      // loud log if it persists) instead of silently swallowing failures.
       try {
-        cleanupRollbackLeftovers(
-          root,
-          path.basename(path.dirname(app.getPath("exe"))),
+        const currentAppDirName = path.basename(path.dirname(app.getPath("exe")));
+        verifyRollbackCleanup(root, currentAppDirName).catch((e) => {
+          console.error(
+            "update: rollback cleanup verification failed —",
+            e instanceof Error ? e.message : String(e),
+          );
+        });
+      } catch (e) {
+        console.error(
+          "update: rollback cleanup failed —",
+          e instanceof Error ? e.message : String(e),
         );
-      } catch (_) {
-        /* best effort */
       }
       // Only a build that can act on the marker reconciles it: a zip copy shares
       // the profile folder, and reporting (then clearing) the installed app's

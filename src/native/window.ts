@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { release as osRelease } from "node:os";
 import { join } from "node:path";
 
@@ -68,7 +69,97 @@ interface ScreenPickerResumeHint {
   at: number;
 }
 
+interface LastSharedSource {
+  id: string;
+  name: string;
+  isFullScreen: boolean;
+  at: number;
+}
+
 let pendingScreenPickerResume: ScreenPickerResumeHint | null = null;
+
+// The shell remembers the last source the user actually shared (id + name +
+// fullscreen + timestamp), persisted in userData so an update relaunch keeps
+// it. A page-supplied resume hint is only accepted if it matches this record,
+// which limits a forged preselection to re-sharing the source the user already
+// shared (and the 30 s hint window still applies). The renderer cannot write
+// this file (it is not a renderer-writable config field).
+const LAST_SHARED_FILE = "last-shared-source.json";
+
+function lastSharedPath(): string | null {
+  try {
+    return join(app.getPath("userData"), LAST_SHARED_FILE);
+  } catch (_) {
+    return null;
+  }
+}
+
+function parseLastSharedSource(raw: unknown): LastSharedSource | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  if (
+    typeof value.id !== "string" ||
+    value.id.length === 0 ||
+    value.id.length > 512
+  ) {
+    return null;
+  }
+  if (typeof value.name !== "string" || value.name.length > 1024) return null;
+  if (typeof value.isFullScreen !== "boolean") return null;
+  if (typeof value.at !== "number" || !Number.isFinite(value.at)) return null;
+  return {
+    id: value.id,
+    name: value.name,
+    isFullScreen: value.isFullScreen,
+    at: value.at,
+  };
+}
+
+function readLastSharedSource(): LastSharedSource | null {
+  try {
+    const file = lastSharedPath();
+    if (!file) return null;
+    return parseLastSharedSource(JSON.parse(fs.readFileSync(file, "utf8")));
+  } catch (_) {
+    return null;
+  }
+}
+
+function recordLastSharedSource(video: {
+  id?: unknown;
+  name?: unknown;
+}): void {
+  try {
+    const id = typeof video?.id === "string" ? video.id : "";
+    if (!id) return;
+    const file = lastSharedPath();
+    if (!file) return;
+    const record: LastSharedSource = {
+      id,
+      name: typeof video.name === "string" ? video.name : "",
+      isFullScreen: id.startsWith("screen"),
+      at: Date.now(),
+    };
+    fs.mkdirSync(join(file, ".."), { recursive: true });
+    const temp = `${file}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(record));
+    fs.renameSync(temp, file);
+  } catch (_) {
+    /* best effort: a missing record only means the next hint is rejected */
+  }
+}
+
+function hintMatchesLastShared(
+  hint: Pick<ScreenPickerResumeHint, "id" | "name" | "isFullScreen">,
+): boolean {
+  const last = readLastSharedSource();
+  return (
+    !!last &&
+    last.id === hint.id &&
+    last.name === hint.name &&
+    last.isFullScreen === hint.isFullScreen
+  );
+}
 
 function parseScreenPickerResume(
   raw: unknown,
@@ -339,6 +430,7 @@ export function createMainWindow() {
         } catch (e) {
           console.error("Virtual mic setup error", e);
         } finally {
+          if (streams.video) recordLastSharedSource(streams.video);
           originalCallback(streams);
         }
       };
@@ -420,7 +512,8 @@ export function createMainWindow() {
           }
           if (
             resumeHint &&
-            Date.now() - resumeHint.at <= SCREEN_PICKER_RESUME_MAX_AGE_MS
+            Date.now() - resumeHint.at <= SCREEN_PICKER_RESUME_MAX_AGE_MS &&
+            hintMatchesLastShared(resumeHint)
           ) {
             // Exact match on the same key conventions as thumbnails/cards:
             // id + name + isFullScreen. Found -> share immediately, no picker
@@ -666,8 +759,11 @@ ipcMain.handle("popout:focusMain", () => {
 });
 
 // One-shot screen-share resume hint from the main window's renderer. The next
-// display-media request consumes it; valid only for the owner window and a
-// small shape, cleared by null/cancel/expiry.
+// display-media request consumes it; valid only for the owner window, a small
+// shape, and the last source the user actually shared (persisted across an
+// update relaunch). A hint for any other source — e.g. a forged preselection of
+// the primary screen — is rejected and the normal picker opens. Cleared by
+// null/cancel/expiry.
 ipcMain.handle(
   "screenPickerResume",
   (event: Electron.IpcMainInvokeEvent, raw: unknown) => {
@@ -680,7 +776,7 @@ ipcMain.handle(
       return true;
     }
     const parsed = parseScreenPickerResume(raw);
-    if (!parsed) {
+    if (!parsed || !hintMatchesLastShared(parsed)) {
       pendingScreenPickerResume = null;
       return false;
     }
