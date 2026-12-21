@@ -1,7 +1,7 @@
 {
   "name": "stoat-desktop",
   "productName": "stoat-desktop",
-  "version": "1.7.13",
+  "version": "1.7.14",
   "main": ".vite/build/main.js",
   "repository": "touzenesmy/stoat-desktop",
   "scripts": {
@@ -18,7 +18,7 @@
     "run:nix": "/usr/bin/env electron-nix .",
     "test:share-audio": "node test/share-audio.test.mjs && node test/share-audio-pack.test.mjs",
     "test:squirrel-log": "node test/squirrel-log.test.mjs && node test/startup-log.test.mjs",
-    "test": "npm run test:share-audio --silent && npm run test:squirrel-log --silent && node test/elevation.test.mjs && node test/updater.test.mjs && node test/updater-electron.test.mjs && node test/nupkg.test.mjs && node test/rollback.test.mjs && node test/update-channel.test.mjs && node test/window-electron.test.mjs && node test/popout.test.mjs && node test/voicekeys-focus.test.mjs && node test/main-elevation-quit.test.mjs",
+    "test": "npm run test:share-audio --silent && npm run test:squirrel-log --silent && node test/elevation.test.mjs && node test/updater.test.mjs && node test/updater-electron.test.mjs && node test/nupkg.test.mjs && node test/rollback.test.mjs && node test/update-channel.test.mjs && node test/window-electron.test.mjs && node test/popout.test.mjs && node test/voicekeys-focus.test.mjs && node test/main-elevation-quit.test.mjs && node --expose-gc test/tray.test.mjs",
     "test:voicekeys": "node --test \"src/**/*.test.ts\""
   },
   "keywords": [],
