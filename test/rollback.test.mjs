@@ -241,11 +241,23 @@ is("app version compare: numeric minor", compareAppDirs("app-1.10.0", "app-1.9.9
 is("app version compare: older", compareAppDirs("app-1.7.3", "app-1.7.5") < 0, true);
 is("app version compare: unparseable names are equal", compareAppDirs("app-junk", "app-1.7.5"), 0);
 
+const VROOT = "/vroot";
+// The fake fs stores one canonical path form: forward slashes, no trailing
+// separator. The product joins paths with the platform path module, so on
+// Windows its calls arrive as \vroot\app-1.7.5 — every path entering or
+// leaving the fake passes through normPath so the fake never depends on the
+// host separator.
+const normPath = (p) => {
+  const fwd = path.normalize(String(p)).replace(/\\/g, "/");
+  return fwd.length > 1 && fwd.endsWith("/") ? fwd.slice(0, -1) : fwd;
+};
+const vrootPath = (...parts) => normPath(path.join(VROOT, ...parts));
+
 const makeFakeRollbackFs = ({ appDirs, marked = [], locked = null, failFirst = 0 }) => {
-  const paths = new Set(["/vroot"]);
+  const paths = new Set([normPath(VROOT)]);
   for (const name of appDirs) {
-    paths.add("/vroot/" + name);
-    if (marked.includes(name)) paths.add("/vroot/" + name + "/.not-finished");
+    paths.add(vrootPath(name));
+    if (marked.includes(name)) paths.add(vrootPath(name, ".not-finished"));
   }
   const calls = { rm: [], readdir: 0 };
   let failuresLeft = failFirst;
@@ -255,8 +267,9 @@ const makeFakeRollbackFs = ({ appDirs, marked = [], locked = null, failFirst = 0
     paths,
     calls,
     fs: {
-      readdirSync(p) {
+      readdirSync(raw) {
         calls.readdir += 1;
+        const p = normPath(raw);
         if (!paths.has(p)) throw new Error("ENOENT");
         const names = new Set();
         for (const x of paths) {
@@ -265,14 +278,16 @@ const makeFakeRollbackFs = ({ appDirs, marked = [], locked = null, failFirst = 0
         }
         return [...names];
       },
-      statSync(p) {
+      statSync(raw) {
+        const p = normPath(raw);
         if (!isDir(p)) throw new Error("ENOENT");
         return { isDirectory: () => true };
       },
-      existsSync(p) {
-        return paths.has(p);
+      existsSync(raw) {
+        return paths.has(normPath(raw));
       },
-      rmSync(p) {
+      rmSync(raw) {
+        const p = normPath(raw);
         calls.rm.push(p);
         if (locked && p.endsWith(locked)) throw busy();
         if (failuresLeft > 0) { failuresLeft -= 1; throw busy(); }
@@ -296,7 +311,7 @@ const makeFakeRollbackFs = ({ appDirs, marked = [], locked = null, failFirst = 0
   is("verify cleanup success: ok on first attempt",
     [result.ok, result.attempts, result.remaining, result.errors], [true, 1, [], []]);
   is("verify cleanup success: newer dir removed, current kept",
-    [fake.paths.has("/vroot/app-1.7.5"), fake.paths.has("/vroot/app-1.7.3")], [false, true]);
+    [fake.paths.has(vrootPath("app-1.7.5")), fake.paths.has(vrootPath("app-1.7.3"))], [false, true]);
   is("verify cleanup success: no retry sleeps or errors", [sleeps, logs.error], [[], []]);
 }
 
@@ -315,7 +330,7 @@ const makeFakeRollbackFs = ({ appDirs, marked = [], locked = null, failFirst = 0
   is("verify cleanup retried: succeeds on second attempt",
     [result.ok, result.attempts, result.remaining], [true, 2, []]);
   is("verify cleanup retried: one bounded backoff sleep", sleeps, [7]);
-  is("verify cleanup retried: newer dir gone", fake.paths.has("/vroot/app-1.7.5"), false);
+  is("verify cleanup retried: newer dir gone", fake.paths.has(vrootPath("app-1.7.5")), false);
   is("verify cleanup retried: failure and recovery logged",
     [logs.error.some((m) => /cannot remove app-1\.7\.5/.test(m)),
       logs.error.some((m) => /left newer app directories/.test(m)),
@@ -338,7 +353,7 @@ const makeFakeRollbackFs = ({ appDirs, marked = [], locked = null, failFirst = 0
   is("verify cleanup locked: reports failure after bounded retries",
     [result.ok, result.attempts, result.remaining], [false, 4, ["app-1.7.5"]]);
   is("verify cleanup locked: all backoffs used", sleeps, [3, 6, 9]);
-  is("verify cleanup locked: directory still present", fake.paths.has("/vroot/app-1.7.5"), true);
+  is("verify cleanup locked: directory still present", fake.paths.has(vrootPath("app-1.7.5")), true);
   is("verify cleanup locked: loud final error includes path and cause",
     logs.error.some((m) => /FAILED/.test(m) && /app-1\.7\.5/.test(m) && /EBUSY/.test(m)), true);
   is("verify cleanup locked: each failed removal recorded", result.errors.length, 4);
