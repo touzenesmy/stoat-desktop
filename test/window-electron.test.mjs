@@ -60,10 +60,12 @@
 // offers (Undo / Redo / Cut / Copy / Paste / Paste as Plain Text / Delete / Select
 // All, each gated on its edit flag, history separated from the clipboard actions),
 // Copy / Select All for selected read-only text, Copy Link / Open Link for http(s)
-// links, the spelling entries (suggestions, Add to dictionary, Toggle spellcheck)
-// and their order behind the edit actions, and the custom-menu case — a context the
-// page draws its own menu for has nothing native to add, so it still asks the page
-// about the point and exactly one menu is built per right-click that does show one.
+// links, the spelling entries (suggestions and Add to dictionary for a misspelling,
+// Toggle spellcheck on any editable target or on a read-only misspelling) and their
+// order behind the edit actions, including an editable target with no misspelling,
+// and the custom-menu case — a context the page draws its own menu for has nothing
+// native to add, so it still asks the page about the point and exactly one menu is
+// built per right-click that does show one.
 // Section 34 covers the coordination with the page's own menu. A selected Stoat
 // message still carries selectionText and a message link still carries linkURL, so
 // the native menu asks the page whether the point sits inside a custom-menu root
@@ -2622,6 +2624,8 @@ windowMod.createMainWindow();
       { role: "pasteAsPlainText", label: "Paste as Plain Text" },
       { role: "delete", label: "Delete" },
       { role: "selectAll", label: "Select All" },
+      { separator: true },
+      { role: null, label: "Toggle spellcheck" },
     ],
   );
   is(
@@ -2651,6 +2655,8 @@ windowMod.createMainWindow();
       { role: "undo", label: "Undo" },
       { role: "paste", label: "Paste" },
       { role: "pasteAsPlainText", label: "Paste as Plain Text" },
+      { separator: true },
+      { role: null, label: "Toggle spellcheck" },
     ],
   );
 }
@@ -2720,6 +2726,8 @@ windowMod.createMainWindow();
   });
   is("context menu: a non-http link is not offered", entries(menu), [
     { role: "copy", label: "Copy" },
+    { separator: true },
+    { role: null, label: "Toggle spellcheck" },
   ]);
 }
 
@@ -2816,6 +2824,31 @@ windowMod.createMainWindow();
   );
 }
 
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const menu = await rightClick(w, { isEditable: true });
+  is(
+    "context menu: an editable target without a misspelling offers only the toggle",
+    entries(menu),
+    [{ role: null, label: "Toggle spellcheck" }],
+  );
+  clickItem(menu, "Toggle spellcheck");
+  is(
+    "context menu: the toggle flips the setting without a misspelling",
+    configState.spellchecker,
+    false,
+  );
+  // the same right-click on a read-only target offers nothing, so no toggle
+  const readOnly = await rightClick(w, {});
+  is(
+    "context menu: a read-only target without a misspelling offers no toggle",
+    readOnly,
+    null,
+  );
+}
+
 // --- 33. a context the page draws its own menu for ------------------------------------------
 
 reset();
@@ -2848,7 +2881,7 @@ windowMod.createMainWindow();
       editable.popups,
       editable.items.length,
     ],
-    [1, 1, 1, 1],
+    [1, 1, 1, 3],
   );
 }
 
@@ -2915,6 +2948,8 @@ windowMod.createMainWindow();
       { role: "undo", label: "Undo" },
       { role: "paste", label: "Paste" },
       { role: "pasteAsPlainText", label: "Paste as Plain Text" },
+      { separator: true },
+      { role: null, label: "Toggle spellcheck" },
     ],
   );
   const spelling = await rightClick(w, {
@@ -3058,7 +3093,15 @@ windowMod.createMainWindow();
   is(
     "coordination: the latest click pops its own menu",
     [poppedMenus.length, menusBuilt.length, entries(poppedMenus[0])],
-    [1, 1, [{ role: "copy", label: "Copy" }]],
+    [
+      1,
+      1,
+      [
+        { role: "copy", label: "Copy" },
+        { separator: true },
+        { role: null, label: "Toggle spellcheck" },
+      ],
+    ],
   );
 
   // the superseded click answers late: it must not pop a menu of its own
@@ -3099,6 +3142,8 @@ windowMod.createMainWindow();
       { role: "undo", label: "Undo" },
       { role: "paste", label: "Paste" },
       { role: "pasteAsPlainText", label: "Paste as Plain Text" },
+      { separator: true },
+      { role: null, label: "Toggle spellcheck" },
       { separator: true },
       { role: null, label: "Bold" },
       { role: null, label: "Italic" },
