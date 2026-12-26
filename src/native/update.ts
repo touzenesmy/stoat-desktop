@@ -1167,7 +1167,9 @@ export function startUpdateChecks(onChangeCallback?: () => void): void {
       // this sweep. Verify no newer app-* folder remains (bounded retries,
       // loud log if it persists) instead of silently swallowing failures.
       try {
-        const currentAppDirName = path.basename(path.dirname(app.getPath("exe")));
+        const currentAppDirName = path.basename(
+          path.dirname(app.getPath("exe")),
+        );
         verifyRollbackCleanup(root, currentAppDirName).catch((e) => {
           console.error(
             "update: rollback cleanup verification failed —",

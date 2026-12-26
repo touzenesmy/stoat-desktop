@@ -188,7 +188,9 @@ export function cleanupRollbackLeftovers(
 export function compareAppDirs(a: string, b: string): number {
   const parse = (name: string): number[] | null => {
     const match = /^app-(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(name);
-    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+    return match
+      ? [Number(match[1]), Number(match[2]), Number(match[3])]
+      : null;
   };
   const pa = parse(a);
   const pb = parse(b);
@@ -256,7 +258,8 @@ export async function verifyRollbackCleanup(
   const fsLike = options.fs ?? defaultFs;
   const delays = options.delaysMs ?? ROLLBACK_VERIFY_DELAYS_MS;
   const sleep =
-    options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    options.sleep ??
+    ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const log = options.log ?? defaultLogger;
   const errors: string[] = [];
 
