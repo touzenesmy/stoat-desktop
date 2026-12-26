@@ -227,9 +227,11 @@ const windowIcon = nativeImage.createFromDataURL(windowIconAsset);
 // The native context menu is built from what the right-click actually hit.
 // Electron fires `context-menu` for every right-click on the page, and Stoat draws
 // its own menus in the DOM for messages, channels, users and notifications, so the
-// native menu has to earn its place: it shows the actions the target supports and stays
-// silent when it has none to add, which leaves the page's own menu as the only one on a
-// message body, an avatar or a sidebar channel.
+// native menu has to earn its place: it shows the actions the target supports and
+// stays silent when it has none to add, which leaves the page's own menu as the only
+// one on a message body, an avatar or a sidebar channel — except on the composer,
+// whose marked root adds the formatting actions on top of whatever the right-click
+// supports.
 
 /** Edit actions in menu order; each is offered only when the target supports it. */
 type EditRole =
@@ -273,9 +275,9 @@ function linkHref(raw: string): string | null {
 /**
  * The items the native context menu shows for a right-click, in menu order: the
  * edit actions the target supports, then the spelling entries for a misspelling,
- * then Copy Link / Open Link for a link. An empty result means the page has
- * nothing to add, and the caller leaves the menu unshown so the page's own menu
- * stays the only one.
+ * then Copy Link / Open Link for a link. An empty result means the right-click
+ * added nothing of its own; the caller may still append the composer's formatting
+ * actions, or leave the menu unshown so the page's own menu stays the only one.
  */
 function contextMenuItems(params: Electron.ContextMenuParams): MenuItem[] {
   const sections: MenuItem[][] = [];
@@ -375,6 +377,45 @@ function contextMenuItems(params: Electron.ContextMenuParams): MenuItem[] {
  */
 export const CONTEXT_MENU_MARKER = "data-stoat-context-menu";
 
+/**
+ * The attribute the composer editor's root carries, so a right-click landing on
+ * the composer can be recognised and offered the formatting actions. The page
+ * sets it when it creates the composer's editor, the same stable marker
+ * contract as the context-menu root.
+ */
+export const COMPOSER_MARKER = "data-stoat-composer";
+
+/** Composer formatting actions in menu order; each applies to the focused
+ *  composer, the one the page considers focused when the item is clicked. */
+const COMPOSER_FORMAT_ACTIONS: { action: string; label: string }[] = [
+  { action: "bold", label: "Bold" },
+  { action: "italic", label: "Italic" },
+  { action: "strikethrough", label: "Strikethrough" },
+  { action: "inlineCode", label: "Inline Code" },
+  { action: "codeBlock", label: "Code Block" },
+  { action: "quote", label: "Quote" },
+  { action: "spoiler", label: "Spoiler" },
+];
+
+/**
+ * The formatting items a right-click on the composer appends after the native
+ * items: each one asks the page to apply the action through
+ * `window.__stoatComposerFormat`, which the page installs on import and the
+ * focused composer's editor view carries the edit.
+ */
+function composerFormatItems(): MenuItem[] {
+  return COMPOSER_FORMAT_ACTIONS.map(
+    ({ action, label }) =>
+      new MenuItem({
+        label,
+        click: () =>
+          void mainWindow.webContents.executeJavaScript(
+            `window.__stoatComposerFormat?.apply(${JSON.stringify(action)}) ?? false`,
+          ),
+      }),
+  );
+}
+
 /** The generation of the latest right-click, so a late ownership answer from a
  *  superseded click cannot pop a second menu. */
 let contextMenuGeneration = 0;
@@ -385,13 +426,14 @@ const coordinate = (value: number): string =>
 
 /**
  * The page-side ownership check, as script text: whether the point the right-click
- * hit sits inside a custom context menu root. `params.x/y` are relative to the
- * window, the same viewport coordinate space `elementFromPoint` answers in, so the
- * point compares directly — a hit anywhere inside a marked root, or one of its
- * children (`closest` walks up), means the page owns the point. The roots are drawn
- * by the page in response to the same right-click, so the probe waits a frame before
- * reading them, with a timer racing it: a window that is hidden or occluded may
- * never paint, and an unsettled check would leave the native menu unshown forever.
+ * hit sits inside a custom context menu root, and inside the composer. `params.x/y`
+ * are relative to the window, the same viewport coordinate space `elementFromPoint`
+ * answers in, so the point compares directly — a hit anywhere inside a marked root,
+ * or one of its children (`closest` walks up), answers both questions at once. The
+ * roots are drawn by the page in response to the same right-click, so the probe waits
+ * a frame before reading them, with a timer racing it: a window that is hidden or
+ * occluded may never paint, and an unsettled check would leave the native menu
+ * unshown forever.
  */
 function contextMenuOwnershipScript(
   params: Electron.ContextMenuParams,
@@ -409,9 +451,12 @@ function contextMenuOwnershipScript(
   const probe = () => {
     try {
       const hit = document.elementFromPoint(${x}, ${y});
-      done(!!hit && !!hit.closest("[${CONTEXT_MENU_MARKER}]"));
+      done({
+        menu: !!hit && !!hit.closest("[${CONTEXT_MENU_MARKER}]"),
+        composer: !!hit && !!hit.closest("[${COMPOSER_MARKER}]"),
+      });
     } catch (_) {
-      done(false);
+      done({ menu: false, composer: false });
     }
   };
   requestAnimationFrame(probe);
@@ -420,22 +465,26 @@ function contextMenuOwnershipScript(
 }
 
 /**
- * Whether the page owns the point: the answer to the script above, or `false` when
- * the query itself fails (a destroyed frame, a page that rejects the script), so an
- * unavailable answer falls back to the native menu rather than to silence.
+ * The page's answer to the script above — which roots the point sits in — or the
+ * fallback when the query itself fails (a destroyed frame, a page that rejects the
+ * script), so an unavailable answer falls back to the native menu rather than to
+ * silence.
  */
-async function pageOwnsContextMenu(
+async function pageContextMenuOwnership(
   window: BrowserWindow,
   params: Electron.ContextMenuParams,
-): Promise<boolean> {
+): Promise<{ menu: boolean; composer: boolean }> {
   try {
     const owned = await window.webContents.executeJavaScript(
       contextMenuOwnershipScript(params),
       true,
     );
-    return owned === true;
+    return {
+      menu: owned?.menu === true,
+      composer: owned?.composer === true,
+    };
   } catch (_) {
-    return false;
+    return { menu: false, composer: false };
   }
 }
 
@@ -581,20 +630,31 @@ export function createMainWindow() {
   mainWindow.webContents.on("context-menu", (_, params) => {
     const items = contextMenuItems(params);
 
-    // nothing native to offer: leave the menu unshown so the page's own menu is
-    // the only one, and there is no need to ask the page either
-    if (items.length === 0) return;
-
-    // the page may have drawn its own menu over the point; the answer arrives a
-    // frame later, so a right-click in between supersedes this one and its stale
-    // answer has to be dropped instead of popping a second menu
+    // the page may have drawn its own menu over the point, and the right-click may
+    // have landed on the composer: the ownership answer decides whether the page's
+    // menu stays the only one and whether the formatting actions join the menu. The
+    // answer arrives a frame later, so a right-click in between supersedes this one
+    // and its stale answer has to be dropped instead of popping a second menu
     const generation = ++contextMenuGeneration;
     void (async () => {
-      if (await pageOwnsContextMenu(mainWindow, params)) return;
+      const ownership = await pageContextMenuOwnership(mainWindow, params);
+      if (ownership.menu) return;
       if (generation !== contextMenuGeneration) return;
 
+      // the composer's formatting actions follow the native items, separated from
+      // them; with neither the right-click's own items nor the formatting actions to
+      // offer there is nothing to show, so the page's menu stays the only one
+      const menuItems = ownership.composer
+        ? [
+            ...items,
+            ...(items.length > 0 ? [new MenuItem({ type: "separator" })] : []),
+            ...composerFormatItems(),
+          ]
+        : items;
+      if (menuItems.length === 0) return;
+
       const menu = new Menu();
-      for (const item of items) menu.append(item);
+      for (const item of menuItems) menu.append(item);
       menu.popup();
     })();
   });

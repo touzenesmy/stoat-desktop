@@ -378,6 +378,7 @@ const session = {
   defaultSession: { setDisplayMediaRequestHandler() {} },
 };
 const desktopCapturer = { getSources: async () => [] };
+const clipboard = { writeText() {} };
 const shell = { openExternal() {} };
 const screen = {
   getDisplayNearestPoint: () => ({
@@ -394,6 +395,7 @@ globalThis.__STOAT_STUB__ = {
     BrowserWindow: FakeWindow,
     Menu,
     MenuItem,
+    clipboard,
     desktopCapturer,
     dialog,
     ipcMain,
@@ -435,6 +437,7 @@ export const app = e.app;
 export const BrowserWindow = e.BrowserWindow;
 export const Menu = e.Menu;
 export const MenuItem = e.MenuItem;
+export const clipboard = e.clipboard;
 export const desktopCapturer = e.desktopCapturer;
 export const dialog = e.dialog;
 export const ipcMain = e.ipcMain;
