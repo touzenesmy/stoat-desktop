@@ -7,10 +7,12 @@ import {
   Menu,
   MenuItem,
   app,
+  clipboard,
   desktopCapturer,
   ipcMain,
   nativeImage,
   session,
+  shell,
 } from "electron";
 
 import windowIconAsset from "../../assets/desktop/icon.png?asset";
@@ -225,6 +227,145 @@ const windowIcon = nativeImage.createFromDataURL(windowIconAsset);
 
 // windowIcon.setTemplateImage(true);
 
+// The native context menu is built from what the right-click actually hit.
+// Electron fires `context-menu` for every right-click on the page, and Stoat draws
+// its own menus in the DOM for messages, channels, users and notifications, so the
+// native menu has to earn its place: it shows the actions the target supports and stays
+// silent when it has none to add, which leaves the page's own menu as the only one on a
+// message body, an avatar or a sidebar channel.
+
+/** Edit actions in menu order; each is offered only when the target supports it. */
+type EditRole =
+  NonNullable<Electron.MenuItemConstructorOptions["role"]> | "pasteAsPlainText";
+
+const EDIT_ACTIONS: {
+  role: EditRole;
+  label: string;
+  flag?: keyof Electron.EditFlags;
+}[] = [
+  { role: "undo", label: "Undo", flag: "canUndo" },
+  { role: "redo", label: "Redo", flag: "canRedo" },
+  { role: "cut", label: "Cut", flag: "canCut" },
+  { role: "copy", label: "Copy", flag: "canCopy" },
+  { role: "paste", label: "Paste", flag: "canPaste" },
+  // pasteAsPlainText is a runtime role the typings no longer list
+  { role: "pasteAsPlainText", label: "Paste as Plain Text", flag: "canPaste" },
+  { role: "delete", label: "Delete", flag: "canDelete" },
+  { role: "selectAll", label: "Select All", flag: "canSelectAll" },
+];
+
+/** A role item: the label keeps the menu readable, the role carries the action. */
+const roleItem = (label: string, role: EditRole) =>
+  new MenuItem({ label, role } as Electron.MenuItemConstructorOptions);
+
+/**
+ * The link a menu can act on. `linkURL` is set only for a hit on an anchor, and
+ * only http/https links are offered — anything else (a `file:` or `data:` link)
+ * would otherwise be handed to the OS shell.
+ */
+function linkHref(raw: string): string | null {
+  try {
+    const { protocol } = new URL(raw);
+    if (protocol !== "http:" && protocol !== "https:") return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The items the native context menu shows for a right-click, in menu order: the
+ * edit actions the target supports, then the spelling entries for a misspelling,
+ * then Copy Link / Open Link for a link. An empty result means the page has
+ * nothing to add, and the caller leaves the menu unshown so the page's own menu
+ * stays the only one.
+ */
+function contextMenuItems(params: Electron.ContextMenuParams): MenuItem[] {
+  const sections: MenuItem[][] = [];
+
+  const edit: MenuItem[] = [];
+  for (const action of EDIT_ACTIONS) {
+    if (action.flag && !params.editFlags[action.flag]) continue;
+    // the history actions are separated from the clipboard actions, as the Edit
+    // menu separates them
+    if (action.role === "cut" && edit.some((item) => item.role === "redo")) {
+      edit.push(new MenuItem({ type: "separator" }));
+    }
+    edit.push(roleItem(action.label, action.role));
+  }
+  if (edit.length > 0) sections.push(edit);
+
+  // a selection outside an editable element still has to be copyable: the edit
+  // flags normally carry Copy / Select All there, so this only fires when they do not
+  if (
+    !params.isEditable &&
+    params.selectionText &&
+    !edit.some((item) => item.role === "copy")
+  ) {
+    sections.push([
+      roleItem("Copy", "copy"),
+      roleItem("Select All", "selectAll"),
+    ]);
+  }
+
+  const spelling: MenuItem[] = [];
+  for (const suggestion of params.dictionarySuggestions) {
+    spelling.push(
+      new MenuItem({
+        label: suggestion,
+        click: () => mainWindow.webContents.replaceMisspelling(suggestion),
+      }),
+    );
+  }
+
+  // allow users to add the misspelled word to the dictionary
+  if (params.misspelledWord) {
+    spelling.push(
+      new MenuItem({
+        label: "Add to dictionary",
+        click: () =>
+          mainWindow.webContents.session.addWordToSpellCheckerDictionary(
+            params.misspelledWord,
+          ),
+      }),
+    );
+  }
+
+  // an option to toggle the spellchecker, alongside its suggestions
+  if (spelling.length > 0) {
+    spelling.push(
+      new MenuItem({
+        label: "Toggle spellcheck",
+        click() {
+          config.spellchecker = !config.spellchecker;
+        },
+      }),
+    );
+    sections.push(spelling);
+  }
+
+  const link = linkHref(params.linkURL);
+  if (link) {
+    sections.push([
+      new MenuItem({
+        label: "Copy Link",
+        click: () => clipboard.writeText(link),
+      }),
+      new MenuItem({
+        label: "Open Link",
+        click: () => void shell.openExternal(link),
+      }),
+    ]);
+  }
+
+  const items: MenuItem[] = [];
+  for (const section of sections) {
+    if (items.length > 0) items.push(new MenuItem({ type: "separator" }));
+    items.push(...section);
+  }
+  return items;
+}
+
 /**
  * Create the main application window
  */
@@ -363,47 +504,17 @@ export function createMainWindow() {
   // send the config
   mainWindow.webContents.on("did-finish-load", () => config.sync());
 
-  // configure spellchecker context menu
+  // configure the context menu: the native actions for what the right-click hit
   mainWindow.webContents.on("context-menu", (_, params) => {
+    const items = contextMenuItems(params);
+
+    // nothing native to offer: leave the menu unshown so the page's own menu is
+    // the only one
+    if (items.length === 0) return;
+
     const menu = new Menu();
-
-    // add all suggestions
-    for (const suggestion of params.dictionarySuggestions) {
-      menu.append(
-        new MenuItem({
-          label: suggestion,
-          click: () => mainWindow.webContents.replaceMisspelling(suggestion),
-        }),
-      );
-    }
-
-    // allow users to add the misspelled word to the dictionary
-    if (params.misspelledWord) {
-      menu.append(
-        new MenuItem({
-          label: "Add to dictionary",
-          click: () =>
-            mainWindow.webContents.session.addWordToSpellCheckerDictionary(
-              params.misspelledWord,
-            ),
-        }),
-      );
-    }
-
-    // add an option to toggle spellchecker
-    menu.append(
-      new MenuItem({
-        label: "Toggle spellcheck",
-        click() {
-          config.spellchecker = !config.spellchecker;
-        },
-      }),
-    );
-
-    // show menu if we've generated enough entries
-    if (menu.items.length > 0) {
-      menu.popup();
-    }
+    for (const item of items) menu.append(item);
+    menu.popup();
   });
 
   // A picker request belongs to the window whose picker it opened: when that

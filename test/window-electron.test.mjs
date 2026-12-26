@@ -56,6 +56,14 @@
 // the shell's per-source decision allows it, mismatches/malformed/expired/
 // one-shot/superseded/destroyed cases fall back or cancel, and the single-source
 // shortcut/normal picker flows stay unchanged.
+// Sections 30–33 cover the native context menu: the edit actions a right-click
+// offers (Undo / Redo / Cut / Copy / Paste / Paste as Plain Text / Delete / Select
+// All, each gated on its edit flag, history separated from the clipboard actions),
+// Copy / Select All for selected read-only text, Copy Link / Open Link for http(s)
+// links, the spelling entries (suggestions, Add to dictionary, Toggle spellcheck)
+// and their order behind the edit actions, and the custom-menu case — a context the
+// page draws its own menu for has nothing native to add, so no menu is built at all
+// and exactly one menu is built per right-click that does show one.
 
 import { build } from "esbuild";
 import assert from "node:assert/strict";
@@ -86,6 +94,9 @@ const tmpRoot = fs.mkdtempSync(
   path.join(os.tmpdir(), "stoat-window-electron-"),
 );
 const createdWindows = [];
+const menusBuilt = [];
+const poppedMenus = [];
+const addedWords = [];
 const switches = new Set();
 const quitState = { quitting: false };
 const virtualMicState = { starts: 0 };
@@ -116,6 +127,11 @@ function reset() {
   configState.syncs = 0;
   configState.windowState = { ...DEFAULT_STATE };
   createdWindows.length = 0;
+  menusBuilt.length = 0;
+  poppedMenus.length = 0;
+  addedWords.length = 0;
+  clipboard.writes.length = 0;
+  shell.opened.length = 0;
   capturer.calls.length = 0;
   capturer.plan = () => Promise.resolve([]);
   ipcListeners.clear();
@@ -185,6 +201,7 @@ class FakeWindow {
     this.webContents = Object.assign(emitter(), {
       sent: [],
       sentArgs: [],
+      replacedMisspellings: [],
       send(channel, ...args) {
         this.sent.push(channel);
         this.sentArgs.push({ channel, args });
@@ -192,8 +209,14 @@ class FakeWindow {
       reload() {},
       setZoomLevel() {},
       getZoomLevel: () => 0,
+      replaceMisspelling(text) {
+        this.replacedMisspellings.push(text);
+      },
       session: {
-        addWordToSpellCheckerDictionary: () => Promise.resolve(),
+        addWordToSpellCheckerDictionary: (word) => {
+          addedWords.push(word);
+          return Promise.resolve();
+        },
       },
     });
     createdWindows.push(this);
@@ -299,11 +322,16 @@ const app = {
 class Menu {
   constructor() {
     this.items = [];
+    this.popups = 0;
+    menusBuilt.push(this);
   }
   append(item) {
     this.items.push(item);
   }
-  popup() {}
+  popup() {
+    this.popups += 1;
+    poppedMenus.push(this);
+  }
 }
 
 class MenuItem {
@@ -367,6 +395,19 @@ const desktopCapturer = {
     return capturer.plan(options);
   },
 };
+const clipboard = {
+  writes: [],
+  writeText(text) {
+    clipboard.writes.push(text);
+  },
+};
+const shell = {
+  opened: [],
+  openExternal(url) {
+    shell.opened.push(url);
+    return Promise.resolve();
+  },
+};
 
 globalThis.__STOAT_STUB__ = {
   electron: {
@@ -374,10 +415,12 @@ globalThis.__STOAT_STUB__ = {
     BrowserWindow: FakeWindow,
     Menu,
     MenuItem,
+    clipboard,
     desktopCapturer,
     ipcMain,
     nativeImage,
     session,
+    shell,
   },
   config: configState,
   quitState,
@@ -394,10 +437,12 @@ export const app = e.app;
 export const BrowserWindow = e.BrowserWindow;
 export const Menu = e.Menu;
 export const MenuItem = e.MenuItem;
+export const clipboard = e.clipboard;
 export const desktopCapturer = e.desktopCapturer;
 export const ipcMain = e.ipcMain;
 export const nativeImage = e.nativeImage;
 export const session = e.session;
+export const shell = e.shell;
 `,
     "stub:config": `export const config = {
   get startMinimisedToTray() {
@@ -2377,6 +2422,321 @@ windowMod.createMainWindow();
   is("preselect persistence: shares the last source after recreation", result.streams.video.id, "screen:1");
   is("preselect persistence: no picker payload after recreation", pickerPayloads(w2).length, 0);
   is("preselect persistence: no capturer calls after recreation", capturer.calls.length, 1);
+}
+
+// --- 30. the native context menu: edit actions for what the right-click hit ---------------
+
+const EDIT_FLAGS = {
+  canUndo: false,
+  canRedo: false,
+  canCut: false,
+  canCopy: false,
+  canPaste: false,
+  canDelete: false,
+  canSelectAll: false,
+  canEditRichly: false,
+};
+
+/** A right-click with nothing hit: no link, no selection, no spelling, no edit flags. */
+const contextParams = (overrides = {}) => ({
+  x: 10,
+  y: 20,
+  linkURL: "",
+  linkText: "",
+  pageURL: "https://stg.chat/app",
+  frameURL: "https://stg.chat/app",
+  srcURL: "",
+  mediaType: "none",
+  hasImageContents: false,
+  isEditable: false,
+  selectionText: "",
+  titleText: "",
+  altText: "",
+  suggestedFilename: "",
+  misspelledWord: "",
+  dictionarySuggestions: [],
+  spellcheckEnabled: false,
+  menuSourceType: "mouse",
+  editFlags: { ...EDIT_FLAGS },
+  ...overrides,
+});
+
+/** What a built menu holds, separators included. */
+const entries = (menu) =>
+  menu.items.map((item) =>
+    item.type === "separator"
+      ? { separator: true }
+      : { role: item.role ?? null, label: item.label },
+  );
+
+/** Fire one right-click and return the menu the handler popped, or null. */
+const rightClick = (window, params) => {
+  const before = poppedMenus.length;
+  window.webContents.emit(
+    "context-menu",
+    { preventDefault() {} },
+    contextParams(params),
+  );
+  const popped = poppedMenus.slice(before);
+  return popped.length === 0 ? null : popped.at(-1);
+};
+
+/** Click a menu item by its label, the way the native menu does. */
+const clickItem = (menu, label) => {
+  const item = menu.items.find((entry) => entry.label === label);
+  item.click({}, item);
+};
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const menu = rightClick(w, {
+    isEditable: true,
+    selectionText: "a draft message",
+    editFlags: {
+      ...EDIT_FLAGS,
+      ...Object.fromEntries(
+        Object.keys(EDIT_FLAGS).map((flag) => [flag, flag !== "canEditRichly"]),
+      ),
+    },
+  });
+  is(
+    "context menu: an editable target offers every edit action in menu order",
+    entries(menu),
+    [
+      { role: "undo", label: "Undo" },
+      { role: "redo", label: "Redo" },
+      { separator: true },
+      { role: "cut", label: "Cut" },
+      { role: "copy", label: "Copy" },
+      { role: "paste", label: "Paste" },
+      { role: "pasteAsPlainText", label: "Paste as Plain Text" },
+      { role: "delete", label: "Delete" },
+      { role: "selectAll", label: "Select All" },
+    ],
+  );
+  is(
+    "context menu: Copy is offered once for an editable target",
+    entries(menu).filter((entry) => entry.role === "copy").length,
+    1,
+  );
+  is(
+    "context menu: exactly one menu is built and popped per right-click",
+    [menusBuilt.length, poppedMenus.length, menu.popups],
+    [1, 1, 1],
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const menu = rightClick(w, {
+    isEditable: true,
+    editFlags: { ...EDIT_FLAGS, canUndo: true, canPaste: true },
+  });
+  is(
+    "context menu: only the supported edit actions are offered",
+    entries(menu),
+    [
+      { role: "undo", label: "Undo" },
+      { role: "paste", label: "Paste" },
+      { role: "pasteAsPlainText", label: "Paste as Plain Text" },
+    ],
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const menu = rightClick(w, {
+    selectionText: "a selected message",
+    editFlags: { ...EDIT_FLAGS, canCopy: true, canSelectAll: true },
+  });
+  is("context menu: selected read-only text is copyable", entries(menu), [
+    { role: "copy", label: "Copy" },
+    { role: "selectAll", label: "Select All" },
+  ]);
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const menu = rightClick(w, { selectionText: "a selected message" });
+  is(
+    "context menu: read-only selection without copy flags still offers Copy",
+    entries(menu),
+    [
+      { role: "copy", label: "Copy" },
+      { role: "selectAll", label: "Select All" },
+    ],
+  );
+}
+
+// --- 31. links -----------------------------------------------------------------------------
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const menu = rightClick(w, {
+    linkURL: "https://stg.chat/app/message/1",
+    linkText: "message link",
+  });
+  is("context menu: a link offers copy and open", entries(menu), [
+    { role: null, label: "Copy Link" },
+    { role: null, label: "Open Link" },
+  ]);
+  clickItem(menu, "Copy Link");
+  is("context menu: Copy Link writes the link", clipboard.writes, [
+    "https://stg.chat/app/message/1",
+  ]);
+  is("context menu: no Open Link ran yet", shell.opened, []);
+  clickItem(menu, "Open Link");
+  is("context menu: Open Link opens the link", shell.opened, [
+    "https://stg.chat/app/message/1",
+  ]);
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const menu = rightClick(w, {
+    linkURL: "file:///etc/hosts",
+    isEditable: true,
+    editFlags: { ...EDIT_FLAGS, canCopy: true },
+  });
+  is("context menu: a non-http link is not offered", entries(menu), [
+    { role: "copy", label: "Copy" },
+  ]);
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const menu = rightClick(w, {
+    linkURL: "https://stg.chat/app/message/1",
+    isEditable: true,
+    misspelledWord: "teh",
+    dictionarySuggestions: ["the"],
+    editFlags: { ...EDIT_FLAGS, canUndo: true },
+  });
+  is(
+    "context menu: edit actions, spelling and links are separated",
+    entries(menu),
+    [
+      { role: "undo", label: "Undo" },
+      { separator: true },
+      { role: null, label: "the" },
+      { role: null, label: "Add to dictionary" },
+      { role: null, label: "Toggle spellcheck" },
+      { separator: true },
+      { role: null, label: "Copy Link" },
+      { role: null, label: "Open Link" },
+    ],
+  );
+}
+
+// --- 32. spelling -----------------------------------------------------------------------------
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const menu = rightClick(w, {
+    isEditable: true,
+    misspelledWord: "teh",
+    dictionarySuggestions: ["the", "tea"],
+  });
+  is(
+    "context menu: a misspelling offers suggestions, dictionary and toggle",
+    entries(menu),
+    [
+      { role: null, label: "the" },
+      { role: null, label: "tea" },
+      { role: null, label: "Add to dictionary" },
+      { role: null, label: "Toggle spellcheck" },
+    ],
+  );
+  clickItem(menu, "the");
+  is(
+    "context menu: a suggestion replaces the misspelling",
+    w.webContents.replacedMisspellings,
+    ["the"],
+  );
+  clickItem(menu, "Add to dictionary");
+  is("context menu: the word is added to the dictionary", addedWords, ["teh"]);
+  is(
+    "context menu: toggle spellcheck starts from the setting",
+    configState.spellchecker,
+    true,
+  );
+  clickItem(menu, "Toggle spellcheck");
+  is(
+    "context menu: toggle spellcheck turns it off",
+    configState.spellchecker,
+    false,
+  );
+  clickItem(menu, "Toggle spellcheck");
+  is(
+    "context menu: toggle spellcheck turns it back on",
+    configState.spellchecker,
+    true,
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  const menu = rightClick(w, {
+    misspelledWord: "teh",
+    dictionarySuggestions: [],
+  });
+  is(
+    "context menu: a misspelling without suggestions still offers dictionary and toggle",
+    entries(menu),
+    [
+      { role: null, label: "Add to dictionary" },
+      { role: null, label: "Toggle spellcheck" },
+    ],
+  );
+}
+
+// --- 33. a context the page draws its own menu for ------------------------------------------
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // Stoat's message, channel, user and notification menus are DOM menus: the
+  // native menu has nothing to add, so it must stay out of the way
+  const menu = rightClick(w, {});
+  is("context menu: a custom-menu context shows no native menu", menu, null);
+  is(
+    "context menu: no menu is built for a custom-menu context",
+    menusBuilt.length,
+    0,
+  );
+  const editable = rightClick(w, {
+    isEditable: true,
+    editFlags: { ...EDIT_FLAGS, canCopy: true },
+  });
+  is(
+    "context menu: an editable context builds exactly one menu",
+    [
+      menusBuilt.length,
+      poppedMenus.length,
+      editable.popups,
+      editable.items.length,
+    ],
+    [1, 1, 1, 1],
+  );
 }
 
 // --- cleanup -------------------------------------------------------------------------------
