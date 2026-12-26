@@ -62,8 +62,8 @@
 // Copy / Select All for selected read-only text, Copy Link / Open Link for http(s)
 // links, the spelling entries (suggestions, Add to dictionary, Toggle spellcheck)
 // and their order behind the edit actions, and the custom-menu case — a context the
-// page draws its own menu for has nothing native to add, so no menu is built at all
-// and exactly one menu is built per right-click that does show one.
+// page draws its own menu for has nothing native to add, so it still asks the page
+// about the point and exactly one menu is built per right-click that does show one.
 // Section 34 covers the coordination with the page's own menu. A selected Stoat
 // message still carries selectionText and a message link still carries linkURL, so
 // the native menu asks the page whether the point sits inside a custom-menu root
@@ -71,9 +71,17 @@
 // here, so the marker selector, the viewport hit test, the frame/timer race and the
 // settled-once guard are all exercised. The scenarios cover a menu drawn over a
 // selected message, over a message link, a menu drawn elsewhere leaving the native
-// edit actions alone, a custom-web context that never queries, a query that fails or
-// throws, viewport coordinates that no scroll offset moves, and two right-clicks
-// whose checks are in flight together — only the latest one may pop a menu.
+// edit actions alone, a custom-web context with nothing native to add that still asks
+// the page about the point, a query that fails or throws, viewport coordinates that no
+// scroll offset moves, and two right-clicks whose checks are in flight together — only
+// the latest one may pop a menu.
+// Section 35 covers the composer's formatting actions. The page marks the composer's
+// editor root, so a right-click on the composer asks whether the point is in the
+// composer and appends Bold / Italic / Strikethrough / Inline Code / Code Block /
+// Quote / Spoiler after the native items; each item calls back into the page's
+// composer-format API. The scenarios cover the appended items and order, the click
+// round-trip, a point outside the composer, a root carrying both markers leaving the
+// page's menu the only one, and a formatting-only menu with no leading separator.
 
 import { build } from "esbuild";
 import assert from "node:assert/strict";
@@ -109,6 +117,8 @@ const poppedMenus = [];
 const addedWords = [];
 // the custom-menu roots the page draws for a right-click, in viewport coordinates
 const pageMenus = [];
+// the actions the native menu applied through the page's composer-format API
+const formatApplications = [];
 const pageQueries = {
   scripts: [],
   pending: [],
@@ -150,6 +160,7 @@ function reset() {
   poppedMenus.length = 0;
   addedWords.length = 0;
   pageMenus.length = 0;
+  formatApplications.length = 0;
   pageQueries.scripts.length = 0;
   pageQueries.pending.length = 0;
   pageQueries.hold = false;
@@ -207,12 +218,14 @@ function emitter() {
 }
 
 /**
- * Run the ownership script the native side built against a fake document: the
+ * Run the ownership script the native side built against a fake page: the
  * script text is evaluated as it would be in the page, with the roots the page
  * draws, the frame callback and the timer callback injected. `elementFromPoint`
  * hit-tests the drawn rects the way the browser does: the viewport coordinates of
- * the point pick a root, and the root answers `closest` for the marker. Both
- * callbacks are flushed, so a probe that races the other one settles once.
+ * the point pick a root, and the root answers `closest` for each marker it
+ * carries. The `window` argument carries the composer-format API the menu items
+ * call back into. Both callbacks are flushed, so a probe that races the other
+ * one settles once.
  */
 function runPageScript(script) {
   const frames = [];
@@ -221,6 +234,7 @@ function runPageScript(script) {
     "document",
     "requestAnimationFrame",
     "setTimeout",
+    "window",
     `return (${script});`,
   )(
     {
@@ -231,9 +245,12 @@ function runPageScript(script) {
             x >= menu.left && x <= menu.left + menu.width &&
             y >= menu.top && y <= menu.top + menu.height
           ) {
+            const markers = menu.markers ?? ["data-stoat-context-menu"];
             return {
               closest: (selector) =>
-                selector === "[data-stoat-context-menu]" ? menu : null,
+                markers.some((marker) => selector === `[${marker}]`)
+                  ? menu
+                  : null,
             };
           }
         }
@@ -242,6 +259,14 @@ function runPageScript(script) {
     },
     (fn) => frames.push(fn),
     (fn) => timers.push(fn),
+    {
+      __stoatComposerFormat: {
+        apply: (action) => {
+          formatApplications.push(action);
+          return true;
+        },
+      },
+    },
   );
   for (const fn of frames) fn();
   for (const fn of timers) fn();
@@ -2807,9 +2832,9 @@ windowMod.createMainWindow();
     0,
   );
   is(
-    "context menu: a context with nothing native to add never queries the page",
+    "context menu: a context with nothing native to add still asks the page about the point",
     pageQueries.scripts.length,
-    0,
+    1,
   );
   const editable = await rightClick(w, {
     isEditable: true,
@@ -3028,7 +3053,7 @@ windowMod.createMainWindow();
   );
 
   // the second click's page does not own the point
-  pageQueries.pending[1](false);
+  pageQueries.pending[1]({ menu: false, composer: false });
   await flush();
   is(
     "coordination: the latest click pops its own menu",
@@ -3037,12 +3062,148 @@ windowMod.createMainWindow();
   );
 
   // the superseded click answers late: it must not pop a menu of its own
-  pageQueries.pending[0](false);
+  pageQueries.pending[0]({ menu: false, composer: false });
   await flush();
   is(
     "coordination: a superseded check does not pop a second menu",
     [poppedMenus.length, poppedMenus[0].popups],
     [1, 1],
+  );
+}
+
+// --- 35. the composer's formatting actions --------------------------------------------------
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // the right-click landed on the composer, whose marked root the page draws:
+  // the formatting actions follow the native edit actions, separated from them
+  drawPageMenus([
+    {
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 120,
+      markers: ["data-stoat-composer"],
+    },
+  ]);
+  const menu = await rightClick(w, {
+    isEditable: true,
+    editFlags: { ...EDIT_FLAGS, canUndo: true, canPaste: true },
+  });
+  is(
+    "composer: a right-click on the composer appends the formatting actions",
+    entries(menu),
+    [
+      { role: "undo", label: "Undo" },
+      { role: "paste", label: "Paste" },
+      { role: "pasteAsPlainText", label: "Paste as Plain Text" },
+      { separator: true },
+      { role: null, label: "Bold" },
+      { role: null, label: "Italic" },
+      { role: null, label: "Strikethrough" },
+      { role: null, label: "Inline Code" },
+      { role: null, label: "Code Block" },
+      { role: null, label: "Quote" },
+      { role: null, label: "Spoiler" },
+    ],
+  );
+  is(
+    "composer: the ownership script asks about the composer marker",
+    pageQueries.scripts[0].script.includes("[data-stoat-composer]"),
+    true,
+  );
+  clickItem(menu, "Bold");
+  is(
+    "composer: clicking an item applies the action through the page's API",
+    formatApplications,
+    ["bold"],
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // the drawn composer only covers the top of the viewport: a right-click below
+  // it keeps the native menu and offers no formatting actions
+  drawPageMenus([
+    {
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 120,
+      markers: ["data-stoat-composer"],
+    },
+  ]);
+  const menu = await rightClick(w, {
+    x: 10,
+    y: 200,
+    selectionText: "a selected message",
+    editFlags: { ...EDIT_FLAGS, canCopy: true },
+  });
+  is(
+    "composer: a point outside the composer offers no formatting actions",
+    entries(menu),
+    [{ role: "copy", label: "Copy" }],
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // the page's own menu is drawn over the point inside the composer: the page's
+  // menu stays the only one, the formatting actions do not join it
+  drawPageMenus([
+    {
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 120,
+      markers: ["data-stoat-context-menu", "data-stoat-composer"],
+    },
+  ]);
+  const menu = await rightClick(w, {
+    isEditable: true,
+    editFlags: { ...EDIT_FLAGS, canUndo: true, canPaste: true },
+  });
+  is(
+    "composer: a root carrying both markers leaves the page's menu the only one",
+    [menu, menusBuilt.length],
+    [null, 0],
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // nothing the native side can offer on its own: the formatting actions stand
+  // alone, without a leading separator
+  drawPageMenus([
+    {
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 120,
+      markers: ["data-stoat-composer"],
+    },
+  ]);
+  const menu = await rightClick(w, {});
+  is(
+    "composer: a formatting-only menu leads with Bold, not a separator",
+    entries(menu),
+    [
+      { role: null, label: "Bold" },
+      { role: null, label: "Italic" },
+      { role: null, label: "Strikethrough" },
+      { role: null, label: "Inline Code" },
+      { role: null, label: "Code Block" },
+      { role: null, label: "Quote" },
+      { role: null, label: "Spoiler" },
+    ],
   );
 }
 
