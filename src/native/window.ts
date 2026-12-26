@@ -127,10 +127,7 @@ function readLastSharedSource(): LastSharedSource | null {
   }
 }
 
-function recordLastSharedSource(video: {
-  id?: unknown;
-  name?: unknown;
-}): void {
+function recordLastSharedSource(video: { id?: unknown; name?: unknown }): void {
   try {
     const id = typeof video?.id === "string" ? video.id : "";
     if (!id) return;
@@ -367,6 +364,82 @@ function contextMenuItems(params: Electron.ContextMenuParams): MenuItem[] {
 }
 
 /**
+ * The attribute every custom context menu root in the page carries, so a
+ * right-click landing on the page's own menu can be recognised. Stoat draws those
+ * menus in the DOM for messages, channels, users and notifications; the attribute
+ * is the single stable marker for that root (and for the submenus it renders),
+ * which leaves the native menu to consult the page instead of guessing from the
+ * click's edit flags — a selected message still carries `selectionText` and a
+ * message link still carries `linkURL`, so those flags do not say whether the page
+ * already drew a menu over the point.
+ */
+export const CONTEXT_MENU_MARKER = "data-stoat-context-menu";
+
+/** The generation of the latest right-click, so a late ownership answer from a
+ *  superseded click cannot pop a second menu. */
+let contextMenuGeneration = 0;
+
+/** A finite coordinate, so a missing or NaN axis cannot poison the script text. */
+const coordinate = (value: number): string =>
+  Number.isFinite(value) ? String(value) : "0";
+
+/**
+ * The page-side ownership check, as script text: whether the point the right-click
+ * hit sits inside a custom context menu root. `params.x/y` are relative to the
+ * window, the same viewport coordinate space `elementFromPoint` answers in, so the
+ * point compares directly — a hit anywhere inside a marked root, or one of its
+ * children (`closest` walks up), means the page owns the point. The roots are drawn
+ * by the page in response to the same right-click, so the probe waits a frame before
+ * reading them, with a timer racing it: a window that is hidden or occluded may
+ * never paint, and an unsettled check would leave the native menu unshown forever.
+ */
+function contextMenuOwnershipScript(
+  params: Electron.ContextMenuParams,
+): string {
+  const x = coordinate(params.x);
+  const y = coordinate(params.y);
+
+  return `new Promise((resolve) => {
+  let settled = false;
+  const done = (value) => {
+    if (settled) return;
+    settled = true;
+    resolve(value);
+  };
+  const probe = () => {
+    try {
+      const hit = document.elementFromPoint(${x}, ${y});
+      done(!!hit && !!hit.closest("[${CONTEXT_MENU_MARKER}]"));
+    } catch (_) {
+      done(false);
+    }
+  };
+  requestAnimationFrame(probe);
+  setTimeout(probe, 50);
+})`;
+}
+
+/**
+ * Whether the page owns the point: the answer to the script above, or `false` when
+ * the query itself fails (a destroyed frame, a page that rejects the script), so an
+ * unavailable answer falls back to the native menu rather than to silence.
+ */
+async function pageOwnsContextMenu(
+  window: BrowserWindow,
+  params: Electron.ContextMenuParams,
+): Promise<boolean> {
+  try {
+    const owned = await window.webContents.executeJavaScript(
+      contextMenuOwnershipScript(params),
+      true,
+    );
+    return owned === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
  * Create the main application window
  */
 export function createMainWindow() {
@@ -509,12 +582,21 @@ export function createMainWindow() {
     const items = contextMenuItems(params);
 
     // nothing native to offer: leave the menu unshown so the page's own menu is
-    // the only one
+    // the only one, and there is no need to ask the page either
     if (items.length === 0) return;
 
-    const menu = new Menu();
-    for (const item of items) menu.append(item);
-    menu.popup();
+    // the page may have drawn its own menu over the point; the answer arrives a
+    // frame later, so a right-click in between supersedes this one and its stale
+    // answer has to be dropped instead of popping a second menu
+    const generation = ++contextMenuGeneration;
+    void (async () => {
+      if (await pageOwnsContextMenu(mainWindow, params)) return;
+      if (generation !== contextMenuGeneration) return;
+
+      const menu = new Menu();
+      for (const item of items) menu.append(item);
+      menu.popup();
+    })();
   });
 
   // A picker request belongs to the window whose picker it opened: when that

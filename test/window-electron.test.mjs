@@ -64,6 +64,16 @@
 // and their order behind the edit actions, and the custom-menu case — a context the
 // page draws its own menu for has nothing native to add, so no menu is built at all
 // and exactly one menu is built per right-click that does show one.
+// Section 34 covers the coordination with the page's own menu. A selected Stoat
+// message still carries selectionText and a message link still carries linkURL, so
+// the native menu asks the page whether the point sits inside a custom-menu root
+// before it pops: the ownership script text is evaluated against a fake document
+// here, so the marker selector, the viewport hit test, the frame/timer race and the
+// settled-once guard are all exercised. The scenarios cover a menu drawn over a
+// selected message, over a message link, a menu drawn elsewhere leaving the native
+// edit actions alone, a custom-web context that never queries, a query that fails or
+// throws, viewport coordinates that no scroll offset moves, and two right-clicks
+// whose checks are in flight together — only the latest one may pop a menu.
 
 import { build } from "esbuild";
 import assert from "node:assert/strict";
@@ -97,6 +107,15 @@ const createdWindows = [];
 const menusBuilt = [];
 const poppedMenus = [];
 const addedWords = [];
+// the custom-menu roots the page draws for a right-click, in viewport coordinates
+const pageMenus = [];
+const pageQueries = {
+  scripts: [],
+  pending: [],
+  hold: false,
+  fail: false,
+  throwInQuery: false,
+};
 const switches = new Set();
 const quitState = { quitting: false };
 const virtualMicState = { starts: 0 };
@@ -130,6 +149,12 @@ function reset() {
   menusBuilt.length = 0;
   poppedMenus.length = 0;
   addedWords.length = 0;
+  pageMenus.length = 0;
+  pageQueries.scripts.length = 0;
+  pageQueries.pending.length = 0;
+  pageQueries.hold = false;
+  pageQueries.fail = false;
+  pageQueries.throwInQuery = false;
   clipboard.writes.length = 0;
   shell.opened.length = 0;
   capturer.calls.length = 0;
@@ -181,6 +206,48 @@ function emitter() {
   };
 }
 
+/**
+ * Run the ownership script the native side built against a fake document: the
+ * script text is evaluated as it would be in the page, with the roots the page
+ * draws, the frame callback and the timer callback injected. `elementFromPoint`
+ * hit-tests the drawn rects the way the browser does: the viewport coordinates of
+ * the point pick a root, and the root answers `closest` for the marker. Both
+ * callbacks are flushed, so a probe that races the other one settles once.
+ */
+function runPageScript(script) {
+  const frames = [];
+  const timers = [];
+  const value = new Function(
+    "document",
+    "requestAnimationFrame",
+    "setTimeout",
+    `return (${script});`,
+  )(
+    {
+      elementFromPoint(x, y) {
+        if (pageQueries.throwInQuery) throw new Error("elementFromPoint broke");
+        for (const menu of pageMenus) {
+          if (
+            x >= menu.left && x <= menu.left + menu.width &&
+            y >= menu.top && y <= menu.top + menu.height
+          ) {
+            return {
+              closest: (selector) =>
+                selector === "[data-stoat-context-menu]" ? menu : null,
+            };
+          }
+        }
+        return null;
+      },
+    },
+    (fn) => frames.push(fn),
+    (fn) => timers.push(fn),
+  );
+  for (const fn of frames) fn();
+  for (const fn of timers) fn();
+  return value;
+}
+
 class FakeWindow {
   constructor(options) {
     this.options = options;
@@ -211,6 +278,14 @@ class FakeWindow {
       getZoomLevel: () => 0,
       replaceMisspelling(text) {
         this.replacedMisspellings.push(text);
+      },
+      executeJavaScript(script, userGesture) {
+        pageQueries.scripts.push({ script, userGesture });
+        if (pageQueries.fail) return Promise.reject(new Error("frame gone"));
+        if (pageQueries.hold) {
+          return new Promise((resolve) => pageQueries.pending.push(resolve));
+        }
+        return runPageScript(script);
       },
       session: {
         addWordToSpellCheckerDictionary: (word) => {
@@ -2469,16 +2544,24 @@ const entries = (menu) =>
       : { role: item.role ?? null, label: item.label },
   );
 
-/** Fire one right-click and return the menu the handler popped, or null. */
-const rightClick = (window, params) => {
+/** Fire one right-click and return the menu the handler popped, or null. The
+ *  ownership check the handler runs is asynchronous, so it is awaited. */
+const rightClick = async (window, params) => {
   const before = poppedMenus.length;
   window.webContents.emit(
     "context-menu",
     { preventDefault() {} },
     contextParams(params),
   );
+  await flush();
   const popped = poppedMenus.slice(before);
   return popped.length === 0 ? null : popped.at(-1);
+};
+
+/** Draw the page's own context-menu roots, in viewport coordinates. */
+const drawPageMenus = (menus) => {
+  pageMenus.length = 0;
+  pageMenus.push(...menus);
 };
 
 /** Click a menu item by its label, the way the native menu does. */
@@ -2491,7 +2574,7 @@ reset();
 windowMod.createMainWindow();
 {
   const w = win();
-  const menu = rightClick(w, {
+  const menu = await rightClick(w, {
     isEditable: true,
     selectionText: "a draft message",
     editFlags: {
@@ -2532,7 +2615,7 @@ reset();
 windowMod.createMainWindow();
 {
   const w = win();
-  const menu = rightClick(w, {
+  const menu = await rightClick(w, {
     isEditable: true,
     editFlags: { ...EDIT_FLAGS, canUndo: true, canPaste: true },
   });
@@ -2551,7 +2634,7 @@ reset();
 windowMod.createMainWindow();
 {
   const w = win();
-  const menu = rightClick(w, {
+  const menu = await rightClick(w, {
     selectionText: "a selected message",
     editFlags: { ...EDIT_FLAGS, canCopy: true, canSelectAll: true },
   });
@@ -2565,7 +2648,7 @@ reset();
 windowMod.createMainWindow();
 {
   const w = win();
-  const menu = rightClick(w, { selectionText: "a selected message" });
+  const menu = await rightClick(w, { selectionText: "a selected message" });
   is(
     "context menu: read-only selection without copy flags still offers Copy",
     entries(menu),
@@ -2582,7 +2665,7 @@ reset();
 windowMod.createMainWindow();
 {
   const w = win();
-  const menu = rightClick(w, {
+  const menu = await rightClick(w, {
     linkURL: "https://stg.chat/app/message/1",
     linkText: "message link",
   });
@@ -2605,7 +2688,7 @@ reset();
 windowMod.createMainWindow();
 {
   const w = win();
-  const menu = rightClick(w, {
+  const menu = await rightClick(w, {
     linkURL: "file:///etc/hosts",
     isEditable: true,
     editFlags: { ...EDIT_FLAGS, canCopy: true },
@@ -2619,7 +2702,7 @@ reset();
 windowMod.createMainWindow();
 {
   const w = win();
-  const menu = rightClick(w, {
+  const menu = await rightClick(w, {
     linkURL: "https://stg.chat/app/message/1",
     isEditable: true,
     misspelledWord: "teh",
@@ -2648,7 +2731,7 @@ reset();
 windowMod.createMainWindow();
 {
   const w = win();
-  const menu = rightClick(w, {
+  const menu = await rightClick(w, {
     isEditable: true,
     misspelledWord: "teh",
     dictionarySuggestions: ["the", "tea"],
@@ -2694,7 +2777,7 @@ reset();
 windowMod.createMainWindow();
 {
   const w = win();
-  const menu = rightClick(w, {
+  const menu = await rightClick(w, {
     misspelledWord: "teh",
     dictionarySuggestions: [],
   });
@@ -2716,14 +2799,19 @@ windowMod.createMainWindow();
   const w = win();
   // Stoat's message, channel, user and notification menus are DOM menus: the
   // native menu has nothing to add, so it must stay out of the way
-  const menu = rightClick(w, {});
+  const menu = await rightClick(w, {});
   is("context menu: a custom-menu context shows no native menu", menu, null);
   is(
     "context menu: no menu is built for a custom-menu context",
     menusBuilt.length,
     0,
   );
-  const editable = rightClick(w, {
+  is(
+    "context menu: a context with nothing native to add never queries the page",
+    pageQueries.scripts.length,
+    0,
+  );
+  const editable = await rightClick(w, {
     isEditable: true,
     editFlags: { ...EDIT_FLAGS, canCopy: true },
   });
@@ -2736,6 +2824,225 @@ windowMod.createMainWindow();
       editable.items.length,
     ],
     [1, 1, 1, 1],
+  );
+}
+
+// --- 34. coordination with the page's own menu ------------------------------------------------
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // a selected Stoat message carries selectionText, so the native menu would
+  // otherwise offer Copy next to the page's own menu drawn over the point
+  drawPageMenus([{ left: 0, top: 0, width: 400, height: 120 }]);
+  const menu = await rightClick(w, {
+    selectionText: "a selected message",
+    editFlags: { ...EDIT_FLAGS, canCopy: true },
+  });
+  is(
+    "coordination: a menu drawn over a selected message wins the point",
+    [menu, menusBuilt.length, pageQueries.scripts.length],
+    [null, 0, 1],
+  );
+  is(
+    "coordination: the query asks the page about the marker",
+    [
+      pageQueries.scripts[0].userGesture,
+      pageQueries.scripts[0].script.includes("[data-stoat-context-menu]"),
+    ],
+    [true, true],
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // a message link carries linkURL, and Stoat's message menu offers copy link too
+  drawPageMenus([{ left: 0, top: 0, width: 400, height: 120 }]);
+  const menu = await rightClick(w, {
+    linkURL: "https://stg.chat/app/message/1",
+    linkText: "message link",
+  });
+  is(
+    "coordination: a menu drawn over a message link wins the point",
+    [menu, menusBuilt.length],
+    [null, 0],
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // the page's menu is drawn over the message body, not over the point that was
+  // right-clicked: the native edit actions still belong to the right-click
+  drawPageMenus([{ left: 200, top: 0, width: 400, height: 120 }]);
+  const menu = await rightClick(w, {
+    isEditable: true,
+    editFlags: { ...EDIT_FLAGS, canUndo: true, canPaste: true },
+  });
+  is(
+    "coordination: edit actions survive a menu drawn elsewhere",
+    entries(menu),
+    [
+      { role: "undo", label: "Undo" },
+      { role: "paste", label: "Paste" },
+      { role: "pasteAsPlainText", label: "Paste as Plain Text" },
+    ],
+  );
+  const spelling = await rightClick(w, {
+    misspelledWord: "teh",
+    dictionarySuggestions: ["the"],
+  });
+  is(
+    "coordination: spelling survives a menu drawn elsewhere",
+    entries(spelling),
+    [
+      { role: null, label: "the" },
+      { role: null, label: "Add to dictionary" },
+      { role: null, label: "Toggle spellcheck" },
+    ],
+  );
+  is(
+    "coordination: two right-clicks query the page twice",
+    pageQueries.scripts.length,
+    2,
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // a right-click on bare page content: no menu is drawn, so nothing owns the point
+  drawPageMenus([{ left: 0, top: 0, width: 400, height: 120 }]);
+  const menu = await rightClick(w, {
+    x: 10,
+    y: 200,
+    selectionText: "a selected message",
+    editFlags: { ...EDIT_FLAGS, canCopy: true },
+  });
+  is(
+    "coordination: a point outside every drawn menu keeps the native menu",
+    [menu?.popups ?? 0, menusBuilt.length],
+    [1, 1],
+  );
+  is("coordination: the native menu offers Copy", entries(menu), [
+    { role: "copy", label: "Copy" },
+  ]);
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // the click coordinates are viewport coordinates, the same space the drawn rects
+  // live in: no scroll offset moves either one, so a point inside the drawn menu
+  // wins and a point beside it keeps the native menu
+  drawPageMenus([{ left: 100, top: 200, width: 200, height: 100 }]);
+  const menu = await rightClick(w, {
+    x: 150,
+    y: 250,
+    selectionText: "a selected message",
+    editFlags: { ...EDIT_FLAGS, canCopy: true },
+  });
+  is(
+    "coordination: a viewport point inside the drawn menu wins",
+    menu,
+    null,
+  );
+  const beside = await rightClick(w, {
+    x: 350,
+    y: 250,
+    selectionText: "a selected message",
+    editFlags: { ...EDIT_FLAGS, canCopy: true },
+  });
+  is(
+    "coordination: a viewport point beside the drawn menu keeps the native menu",
+    entries(beside),
+    [{ role: "copy", label: "Copy" }],
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // the query can fail: a destroyed frame, or a page that rejects the script
+  pageQueries.fail = true;
+  const menu = await rightClick(w, {
+    selectionText: "a selected message",
+    editFlags: { ...EDIT_FLAGS, canCopy: true },
+  });
+  is(
+    "coordination: a failing query falls back to the native menu",
+    [menu?.popups ?? 0, menusBuilt.length],
+    [1, 1],
+  );
+  is("coordination: the fallback offers Copy", entries(menu), [
+    { role: "copy", label: "Copy" },
+  ]);
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // the probe itself throws inside the page: it must answer, not leave the check
+  // unsettled and the native menu unshown forever
+  pageQueries.throwInQuery = true;
+  const menu = await rightClick(w, {
+    selectionText: "a selected message",
+    editFlags: { ...EDIT_FLAGS, canCopy: true },
+  });
+  is(
+    "coordination: a query that throws in the page falls back to the native menu",
+    [menu?.popups ?? 0, menusBuilt.length],
+    [1, 1],
+  );
+}
+
+reset();
+windowMod.createMainWindow();
+{
+  const w = win();
+  // two right-clicks in quick succession: the first check is still in flight when
+  // the second arrives, so only the latest click may pop a menu
+  pageQueries.hold = true;
+  const first = contextParams({
+    linkURL: "https://stg.chat/app/message/1",
+    linkText: "message link",
+  });
+  const second = contextParams({
+    isEditable: true,
+    editFlags: { ...EDIT_FLAGS, canCopy: true },
+  });
+  w.webContents.emit("context-menu", { preventDefault() {} }, first);
+  w.webContents.emit("context-menu", { preventDefault() {} }, second);
+  is(
+    "coordination: no menu pops while the ownership checks are in flight",
+    [poppedMenus.length, menusBuilt.length, pageQueries.pending.length],
+    [0, 0, 2],
+  );
+
+  // the second click's page does not own the point
+  pageQueries.pending[1](false);
+  await flush();
+  is(
+    "coordination: the latest click pops its own menu",
+    [poppedMenus.length, menusBuilt.length, entries(poppedMenus[0])],
+    [1, 1, [{ role: "copy", label: "Copy" }]],
+  );
+
+  // the superseded click answers late: it must not pop a menu of its own
+  pageQueries.pending[0](false);
+  await flush();
+  is(
+    "coordination: a superseded check does not pop a second menu",
+    [poppedMenus.length, poppedMenus[0].popups],
+    [1, 1],
   );
 }
 
