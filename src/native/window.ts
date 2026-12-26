@@ -274,10 +274,12 @@ function linkHref(raw: string): string | null {
 
 /**
  * The items the native context menu shows for a right-click, in menu order: the
- * edit actions the target supports, then the spelling entries for a misspelling,
- * then Copy Link / Open Link for a link. An empty result means the right-click
- * added nothing of its own; the caller may still append the composer's formatting
- * actions, or leave the menu unshown so the page's own menu stays the only one.
+ * edit actions the target supports, then the spelling entries — suggestions and
+ * Add to dictionary when the hit found a misspelling, and Toggle spellcheck on any
+ * editable target or on a read-only misspelling — then Copy Link / Open Link for a
+ * link. An empty result means the right-click added nothing of its own; the caller
+ * may still append the composer's formatting actions, or leave the menu unshown so
+ * the page's own menu stays the only one.
  */
 function contextMenuItems(params: Electron.ContextMenuParams): MenuItem[] {
   const sections: MenuItem[][] = [];
@@ -330,8 +332,10 @@ function contextMenuItems(params: Electron.ContextMenuParams): MenuItem[] {
     );
   }
 
-  // an option to toggle the spellchecker, alongside its suggestions
-  if (spelling.length > 0) {
+  // the toggle rides along with the spelling entries: any editable target offers it,
+  // misspelling or not, while the suggestions and Add to dictionary above stay
+  // conditional on what the hit found
+  if (params.isEditable || spelling.length > 0) {
     spelling.push(
       new MenuItem({
         label: "Toggle spellcheck",
