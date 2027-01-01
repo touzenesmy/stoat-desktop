@@ -589,12 +589,32 @@ const quits = [];
 const spawns = [];
 const states = [];
 const ipcHandlers = new Map();
-const windows = [
-  {
+/** A window stub whose webContents can fire did-finish-load and friends. */
+const makeWindow = () => {
+  const listeners = new Map();
+  return {
     isDestroyed: () => false,
-    webContents: { send: (_ch, s) => states.push(s) },
-  },
-];
+    webContents: {
+      send: (_ch, s) => states.push(s),
+      once: (name, fn) => {
+        const list = listeners.get(name) ?? [];
+        list.push({ fn, once: true });
+        listeners.set(name, list);
+      },
+      fire: (name) => {
+        const list = listeners.get(name) ?? [];
+        const keep = [];
+        for (const entry of list) {
+          entry.fn();
+          if (!entry.once) keep.push(entry);
+        }
+        if (keep.length) listeners.set(name, keep);
+        else listeners.delete(name);
+      },
+    },
+  };
+};
+const windows = [makeWindow()];
 const appListeners = new Map();
 const appFake = {
   getVersion: () => appVersion,
@@ -1000,6 +1020,89 @@ function fireAppEvent(name) {
     "S6: the retry spawns the new AppImage",
     [spawns.length > spawnCount, fs.readFileSync(appimagePath)],
     [true, v5Bytes],
+  );
+  await sweep();
+}
+
+{
+  // S7: no --updater-feed switch -> the feed json URL is built from the
+  // un-channelized base, on both channels
+  const savedSwitch = switchValues.get("updater-feed");
+  switchValues.delete("updater-feed");
+  appVersion = "1.7.5";
+  fs.writeFileSync(appimagePath, "old appimage bytes");
+  fs.rmSync(markerPath, { force: true });
+  fs.rmSync(prevPath, { force: true });
+  const m = await loadUpdateModule("feedbase");
+  const seenUrls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const text = String(url);
+    seenUrls.push(text);
+    return {
+      ok: true,
+      text: async () =>
+        text.endsWith("/linux/prerelease/latest.json") ? preFeed : mainFeed,
+    };
+  };
+  currentChannel = "prerelease";
+  m.startUpdateChecks();
+  await sweep();
+  const rMain = await m.setChannel("main");
+  const rPre = await m.setChannel("prerelease");
+  is(
+    "S7: the feed json URLs come from the un-channelized base, both channels",
+    [rMain.relation, rPre.relation, rPre.latest, seenUrls],
+    [
+      "same",
+      "rollback",
+      "1.7.3",
+      [
+        "https://discord.boukouro.com/stoat-assets/stoat-updates/linux/latest.json",
+        "https://discord.boukouro.com/stoat-assets/stoat-updates/linux/prerelease/latest.json",
+      ],
+    ],
+  );
+  globalThis.fetch = realFetch;
+  currentChannel = "main";
+  switchValues.set("updater-feed", savedSwitch);
+  await sweep();
+}
+
+{
+  // S8: applied marker + hidden start -> the window loading confirms, not the timer
+  appVersion = "1.7.5";
+  fs.writeFileSync(appimagePath, v5Bytes);
+  fs.writeFileSync(prevPath, "old appimage bytes");
+  fs.writeFileSync(
+    markerPath,
+    JSON.stringify({ from: "1.7.4", to: "1.7.5", at: Date.now() }),
+  );
+  const win = makeWindow();
+  windows.push(win);
+  const createdBefore = (appListeners.get("browser-window-created") ?? [])
+    .length;
+  const m = await loadUpdateModule("hidden");
+  m.startUpdateChecks();
+  // the applied marker registered a browser-window-created listener: the
+  // hidden window loads without ever being focused, and the load is enough
+  const created = appListeners.get("browser-window-created") ?? [];
+  is(
+    "S8: the applied marker registers a browser-window-created listener",
+    created.length - createdBefore,
+    1,
+  );
+  created.at(-1).fn(undefined, win);
+  win.webContents.fire("did-finish-load");
+  is(
+    "S8: the load confirms: .prev and marker cleared",
+    await poll(() => !fs.existsSync(prevPath) && !fs.existsSync(markerPath)),
+    true,
+  );
+  is(
+    "S8: the state reports the update",
+    states.some((s) => s.phase === "updated" && s.latest === "1.7.5"),
+    true,
   );
   await sweep();
 }

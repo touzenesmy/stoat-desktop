@@ -1026,8 +1026,8 @@ function startLinuxUpdateChecks(): void {
   const status = pendingMarkerStatus(marker, current);
   if (status === "applied" && marker) {
     // We came back on the version the marker asked for. Confirm the new build
-    // actually starts before clearing the marker: a window must focus within
-    // 60 s, or the sick build is rolled back from the `.prev`.
+    // actually starts before clearing the marker: a window must load (or focus)
+    // within 60 s, or the sick build is rolled back from the `.prev`.
     scheduleHealthConfirm(marker.to);
   } else if (status === "failed") {
     // We came back on something else — the restart did not land on the marked
@@ -1084,6 +1084,22 @@ function scheduleHealthConfirm(target: string): void {
       });
     });
   }, 60000);
+
+  /** A window that actually loaded is healthy too — not only a focused one. */
+  const confirm = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    void confirmInstalledUpdate({
+      appimagePath: appimagePath(),
+      userDataDir: app.getPath("userData"),
+    });
+    publish({ phase: "updated", current: app.getVersion(), latest: target });
+  };
+  const onCreated = (_event: unknown, win: BrowserWindow) => {
+    win.webContents.once("did-finish-load", confirm);
+  };
+  app.on("browser-window-created", onCreated);
   app.once("browser-window-focus", () => {
     if (settled) return;
     settled = true;
@@ -1094,6 +1110,10 @@ function scheduleHealthConfirm(target: string): void {
     });
     publish({ phase: "updated", current: app.getVersion(), latest: target });
   });
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    win.webContents.once("did-finish-load", confirm);
+  }
 }
 
 /** One check: fetch the channel's feed json, compare, download when newer. */
@@ -1108,7 +1128,7 @@ async function checkLinuxFeed(manual: boolean): Promise<void> {
     lastFeedError = undefined;
     publish({ phase: "checking", current: app.getVersion() });
   }
-  const jsonUrl = linuxFeedJsonUrl(resolveFeed(), config.updateChannel);
+  const jsonUrl = linuxFeedJson(config.updateChannel);
   let feed: LinuxFeed;
   try {
     feed = await fetchLinuxFeed(jsonUrl);
@@ -1150,10 +1170,7 @@ async function linuxDownload(feed: LinuxFeed): Promise<void> {
   publish({ phase: "downloading", current: app.getVersion() });
   try {
     const result = await downloadAppImage({
-      url: linuxDownloadUrl(
-        linuxFeedJsonUrl(resolveFeed(), config.updateChannel),
-        feed.file,
-      ),
+      url: linuxDownloadUrl(linuxFeedJson(config.updateChannel), feed.file),
       destDir: path.join(app.getPath("userData"), "update-download"),
       filename: feed.file,
       size: feed.size,
@@ -1252,7 +1269,7 @@ async function setLinuxChannel(next: UpdateChannel): Promise<SetChannelResult> {
   const current = app.getVersion();
   let feed: LinuxFeed;
   try {
-    feed = await fetchLinuxFeed(linuxFeedJsonUrl(resolveFeed(), next), {
+    feed = await fetchLinuxFeed(linuxFeedJson(next), {
       timeoutMs: 8000,
     });
   } catch (e) {
@@ -1281,6 +1298,23 @@ function resolveFeed(): string {
   return resolveFeedUrl(
     app.commandLine.getSwitchValue("updater-feed"),
     updateFeedFor(config.updateChannel),
+  );
+}
+
+/**
+ * The Linux feed json for a channel: the un-channelized feed base — the
+ * `--updater-feed` override verbatim, or the main feed — with
+ * `/linux[/prerelease]/latest.json` appended. resolveFeed() must NOT be used
+ * here: on the prerelease channel it already ends in `/prerelease`, which
+ * would double the suffix.
+ */
+function linuxFeedJson(channel: UpdateChannel): string {
+  return linuxFeedJsonUrl(
+    resolveFeedUrl(
+      app.commandLine.getSwitchValue("updater-feed"),
+      MAIN_UPDATE_FEED,
+    ),
+    channel,
   );
 }
 
