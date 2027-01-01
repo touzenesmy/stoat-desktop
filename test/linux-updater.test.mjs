@@ -19,6 +19,13 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
+// AppImage files and POSIX modes only — chmod(0o755) yields 0o666 on win32,
+// and the updater only ever activates on linux, so skip the suite elsewhere.
+if (process.platform !== "linux") {
+  console.log("linux-updater: skipped (not linux)");
+  process.exit(0);
+}
+
 const repoRoot = process.cwd();
 let checks = 0;
 const is = (label, actual, expected) => {

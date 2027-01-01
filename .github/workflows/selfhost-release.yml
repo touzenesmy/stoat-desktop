@@ -248,6 +248,11 @@ jobs:
           APPRUN
           chmod 755 AppDir/AppRun
           cp chat.stoat.StoatDesktop.desktop AppDir/
+          # appimagetool validates AppStream with `appstreamcli validate-tree`,
+          # which looks for the launchable's desktop file in
+          # usr/share/applications and fails on desktop-file-not-found
+          mkdir -p AppDir/usr/share/applications
+          cp chat.stoat.StoatDesktop.desktop AppDir/usr/share/applications/
           cp assets/desktop/hicolor/512x512.png AppDir/chat.stoat.StoatDesktop.png
           cp assets/desktop/hicolor/512x512.png AppDir/.DirIcon
           # AppStream metadata: appimagetool looks for the .appdata.xml name
