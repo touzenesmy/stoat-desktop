@@ -1,7 +1,7 @@
 {
   "name": "stoat-desktop",
   "productName": "stoat-desktop",
-  "version": "1.7.18",
+  "version": "1.7.19",
   "main": ".vite/build/main.js",
   "repository": "touzenesmy/stoat-desktop",
   "scripts": {
