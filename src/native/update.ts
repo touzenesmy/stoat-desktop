@@ -22,12 +22,24 @@
 //   downloading Squirrel is pulling the package -> grey pill, not clickable
 //   uptodate   a manual check found nothing     -> grey pill, fades
 //   checkerror the feed could not be reached    -> red pill, fades, log in tooltip
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
 import { app, autoUpdater, BrowserWindow, ipcMain, shell } from "electron";
 
 import { config } from "./config";
+import {
+  type LinuxFeed,
+  confirmInstalledUpdate,
+  downloadAppImage,
+  fetchLinuxFeed,
+  installAppImage,
+  linuxDownloadUrl,
+  linuxFeedJsonUrl,
+  readPendingMarker,
+  rollbackInstalledUpdate,
+} from "./linuxUpdater";
 import { extractNupkg } from "./nupkg";
 import { beginQuit, cancelQuit } from "./quitState";
 import { commitRollbackStage, verifyRollbackCleanup } from "./rollback";
@@ -104,6 +116,26 @@ export function canUpdate(): boolean {
 let restarting = false;
 let lastFeedError: string | undefined;
 let manualCheck = false;
+// --- Linux AppImage updater -------------------------------------------------
+
+/**
+ * An AppImage build updates itself: `process.env.APPIMAGE` is the path the
+ * desktop launcher starts, and swapping that file over is a whole install.
+ * Read at startup only — the env var never changes underneath a running app.
+ */
+function linuxUpdaterActive(): boolean {
+  return process.platform === "linux" && Boolean(process.env.APPIMAGE);
+}
+
+/** The AppImage the app was launched from (the file an update swaps). */
+function appimagePath(): string {
+  return process.env.APPIMAGE ?? "";
+}
+
+/** The verified AppImage waiting for the user's click, if any. */
+let linuxDownloaded: { version: string; file: string; path: string } | null =
+  null;
+
 /** Bumped whenever the channel changes or a rollback starts: a fetch that
  * carries a stale generation is discarded. */
 let channelGen = 0;
@@ -645,6 +677,10 @@ export async function restartForUpdate(): Promise<void> {
       await commitRollback();
       return;
     }
+    if (linuxUpdaterActive()) {
+      await installLinuxUpdate();
+      return;
+    }
     // `update-downloaded` fires only after Squirrel applied the package, so the
     // build is already on disk and a restart is the whole job
     relaunchInstalled(state.latest);
@@ -657,6 +693,10 @@ export async function restartForUpdate(): Promise<void> {
 export async function checkNow(): Promise<void> {
   if (state.phase === "downloaded" || state.phase === "installing") return;
   if (rollbackPending()) return;
+  if (linuxUpdaterActive()) {
+    await checkLinuxFeed(true);
+    return;
+  }
   const installed = pendingInstalled();
   if (installed) {
     publish({
@@ -907,6 +947,9 @@ export async function setChannel(raw: string): Promise<SetChannelResult> {
   }
   manualCheck = false;
   lastFeedError = undefined;
+  if (linuxUpdaterActive()) {
+    return setLinuxChannel(next);
+  }
   try {
     autoUpdater.setFeedURL({ url: resolveFeed() });
   } catch (e) {
@@ -967,6 +1010,269 @@ export function registerUpdateIpc(): void {
   ipcMain.handle("update:setChannel", (_event, raw: unknown) =>
     setChannel(String(raw ?? "")),
   );
+}
+
+// --- Linux AppImage feed ---------------------------------------------------
+
+/**
+ * An AppImage build updates itself: checks run off `linux/latest.json` instead
+ * of Squirrel events, and an install is a verified file swap under
+ * `process.env.APPIMAGE` — no Update.exe, no app- folders.
+ */
+function startLinuxUpdateChecks(): void {
+  const current = app.getVersion();
+  const userDataDir = app.getPath("userData");
+  const marker = readPendingMarker(userDataDir);
+  const status = pendingMarkerStatus(marker, current);
+  if (status === "applied" && marker) {
+    // We came back on the version the marker asked for. Confirm the new build
+    // actually starts before clearing the marker: a window must focus within
+    // 60 s, or the sick build is rolled back from the `.prev`.
+    scheduleHealthConfirm(marker.to);
+  } else if (status === "failed") {
+    // We came back on something else — the restart did not land on the marked
+    // version. Restore the previous AppImage over this one and say so.
+    void rollbackInstalledUpdate({
+      appimagePath: appimagePath(),
+      userDataDir,
+    }).then((result) => {
+      if (result.ok) {
+        console.info(
+          "update: restored the previous AppImage after an unconfirmed update",
+        );
+      } else {
+        console.warn("update: linux rollback —", result.error);
+      }
+      publish({
+        phase: "failed",
+        current,
+        latest: marker?.to,
+        error: result.ok
+          ? "the update did not start cleanly — the previous AppImage was restored"
+          : "the update did not start cleanly, and no previous AppImage was kept",
+      });
+    });
+  }
+  const check = () => {
+    void checkLinuxFeed(false);
+  };
+  setTimeout(check, 10000);
+  // every 6 hours: an AppImage check is one small json GET. (The Windows feed
+  // checks every 5 minutes because every check spawns Update.exe and appends
+  // to a log Squirrel never trims.)
+  setInterval(check, 6 * 60 * 60 * 1000);
+}
+
+/** The first start of a freshly installed AppImage: healthy within 60 s? */
+function scheduleHealthConfirm(target: string): void {
+  let settled = false;
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    void rollbackInstalledUpdate({
+      appimagePath: appimagePath(),
+      userDataDir: app.getPath("userData"),
+    }).then((result) => {
+      if (!result.ok)
+        console.warn("update: linux health confirm —", result.error);
+      publish({
+        phase: "failed",
+        current: app.getVersion(),
+        latest: target,
+        error:
+          "the update did not start cleanly — the previous AppImage was restored",
+      });
+    });
+  }, 60000);
+  app.once("browser-window-focus", () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    void confirmInstalledUpdate({
+      appimagePath: appimagePath(),
+      userDataDir: app.getPath("userData"),
+    });
+    publish({ phase: "updated", current: app.getVersion(), latest: target });
+  });
+}
+
+/** One check: fetch the channel's feed json, compare, download when newer. */
+async function checkLinuxFeed(manual: boolean): Promise<void> {
+  if (
+    state.phase === "downloading" ||
+    state.phase === "installing" ||
+    state.phase === "downloaded"
+  )
+    return;
+  if (manual) {
+    lastFeedError = undefined;
+    publish({ phase: "checking", current: app.getVersion() });
+  }
+  const jsonUrl = linuxFeedJsonUrl(resolveFeed(), config.updateChannel);
+  let feed: LinuxFeed;
+  try {
+    feed = await fetchLinuxFeed(jsonUrl);
+  } catch (e) {
+    const message = String(e).slice(0, 160);
+    lastFeedError = message;
+    console.warn("update: linux feed error —", message);
+    if (manual) {
+      publishTransient(
+        { phase: "checkerror", current: app.getVersion(), error: message },
+        10000,
+      );
+    }
+    return;
+  }
+  const relation = releaseRelation(app.getVersion(), feed.version);
+  if (relation === "upgrade") {
+    await linuxDownload(feed);
+    return;
+  }
+  if (relation === "rollback") {
+    console.info(
+      `update: linux feed offers ${feed.version} — older than ${app.getVersion()}, not downgrading`,
+    );
+  }
+  if (!manual) {
+    try {
+      onChange?.();
+    } catch (_) {
+      /* best effort */
+    }
+    return;
+  }
+  publishTransient({ phase: "uptodate", current: app.getVersion() }, 6000);
+}
+
+/** Pull the declared AppImage down, verified, ready for the user's click. */
+async function linuxDownload(feed: LinuxFeed): Promise<void> {
+  publish({ phase: "downloading", current: app.getVersion() });
+  try {
+    const result = await downloadAppImage({
+      url: linuxDownloadUrl(
+        linuxFeedJsonUrl(resolveFeed(), config.updateChannel),
+        feed.file,
+      ),
+      destDir: path.join(app.getPath("userData"), "update-download"),
+      filename: feed.file,
+      size: feed.size,
+      sha256: feed.sha256,
+    });
+    linuxDownloaded = {
+      version: feed.version,
+      file: feed.file,
+      path: result.path,
+    };
+    lastFeedError = undefined;
+    publish({
+      phase: "downloaded",
+      current: app.getVersion(),
+      latest: feed.version,
+    });
+    installSettled();
+  } catch (e) {
+    const message = String(e).slice(0, 160);
+    lastFeedError = message;
+    console.warn("update: linux AppImage download failed —", message);
+    publishTransient(
+      { phase: "checkerror", current: app.getVersion(), error: message },
+      10000,
+    );
+    installSettled();
+  }
+}
+
+/** The click on a downloaded AppImage: swap it over, relaunch, quit. */
+async function installLinuxUpdate(): Promise<void> {
+  if (restarting) return;
+  const downloaded = linuxDownloaded;
+  const appimage = appimagePath();
+  if (!downloaded) {
+    // nothing staged in this process (a failed restart, or a rollback):
+    // re-check the feed so the download happens again
+    await checkLinuxFeed(true);
+    return;
+  }
+  if (!appimage) {
+    publish({
+      phase: "failed",
+      current: app.getVersion(),
+      latest: downloaded.version,
+      error: "no AppImage path to swap over — relaunch manually",
+    });
+    return;
+  }
+  restarting = true;
+  publish({
+    phase: "installing",
+    current: app.getVersion(),
+    latest: downloaded.version,
+  });
+  armInstallTimeout(downloaded.version);
+  try {
+    await installAppImage({
+      appimagePath: appimage,
+      downloadedPath: downloaded.path,
+      userDataDir: app.getPath("userData"),
+      from: app.getVersion(),
+      to: downloaded.version,
+    });
+  } catch (e) {
+    // the swap failed (read-only directory, disk full): stay failed and keep
+    // linuxDownloaded so Retry can re-attempt the swap
+    restarting = false;
+    publish({
+      phase: "failed",
+      current: app.getVersion(),
+      latest: downloaded.version,
+      error: String(e).slice(0, 200),
+    });
+    installSettled();
+    return;
+  }
+  // let the "installing" overlay paint before the window goes away: quitting in
+  // the same tick as the publish means the user never sees it
+  setTimeout(() => {
+    beginQuit();
+    // The new AppImage is a fresh executable: spawn it detached so it outlives
+    // this process (an exec of it would replace this image), then quit. Its
+    // first start confirms the update — or rolls the `.prev` back.
+    const child = spawn(appimage, [], { detached: true, stdio: "ignore" });
+    child.unref();
+    app.quit();
+    // last resort, deliberately NOT unref'd: if some handler stalls the quit,
+    // die anyway so the waiting new build comes up
+    setTimeout(() => app.exit(0), 2000);
+  }, 1200);
+}
+
+/** The channel switch: the new channel's feed json decides the pill. */
+async function setLinuxChannel(next: UpdateChannel): Promise<SetChannelResult> {
+  const current = app.getVersion();
+  let feed: LinuxFeed;
+  try {
+    feed = await fetchLinuxFeed(linuxFeedJsonUrl(resolveFeed(), next), {
+      timeoutMs: 8000,
+    });
+  } catch (e) {
+    const message = String(e).slice(0, 160);
+    lastFeedError = message;
+    publishTransient({ phase: "checkerror", current, error: message }, 10000);
+    return { channel: next, current, relation: "error", error: message };
+  }
+  const relation = releaseRelation(current, feed.version);
+  if (relation === "same") {
+    publishTransient({ phase: "uptodate", current, channel: next }, 6000);
+    return { channel: next, current, latest: feed.version, relation };
+  }
+  if (relation === "upgrade") {
+    await linuxDownload(feed);
+    return { channel: next, current, latest: feed.version, relation };
+  }
+  // the feed offers an older build: an AppImage never downgrades, say "up to date"
+  publishTransient({ phase: "uptodate", current, channel: next }, 6000);
+  return { channel: next, current, latest: feed.version, relation: "rollback" };
 }
 
 // --- Windows feed ---------------------------------------------------------
@@ -1201,8 +1507,14 @@ export function startUpdateChecks(onChangeCallback?: () => void): void {
     );
     return;
   }
-  // Windows is the only platform we ship: every release carries Windows files,
-  // so announcing a release to a Linux/macOS build would send the user to a page
-  // with nothing they can install. No check is run here at all.
+  if (linuxUpdaterActive()) {
+    // An AppImage build updates itself: latest.json for the channel, and a
+    // verified file swap under process.env.APPIMAGE is the whole install.
+    updatesSupported = true;
+    startLinuxUpdateChecks();
+    return;
+  }
+  // Every other build: nothing is published for it, so announcing a release
+  // would send the user to a page with nothing they can install.
   console.info("update: no updates are published for this platform");
 }

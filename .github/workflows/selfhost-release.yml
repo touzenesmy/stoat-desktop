@@ -1,16 +1,25 @@
-# Builds the self-host fork's Windows installer on a tag push.
+# Builds the self-host fork's installers on a tag push: the Windows installer on
+# GitHub's own Windows machine (no wine/Mono container needed) and the Linux
+# AppImage on ubuntu-latest. Uses only the automatic GITHUB_TOKEN — there are no
+# stored secrets in this repository.
 #
-# Runs on GitHub's own Windows machine, so the project never needs a local
-# Windows toolchain (no wine/Mono container). Uses only the automatic
-# GITHUB_TOKEN — there are no stored secrets in this repository.
-#
-# Output: a GitHub release for the tag carrying
+# Windows output: a GitHub release for the tag carrying
 #   - stoat-desktop-setup.exe     (the installer)
 #   - Stoat-<version>-full.nupkg  (Squirrel package)
 #   - RELEASES                    (Squirrel feed manifest)
 # Those last two are exactly what the app's update feed needs; copy them to the
 # Caddy feed directory (/stoat-assets/stoat-updates/) to publish the update.
-name: selfhost release (windows)
+#
+# Linux output: a GitHub release for the tag carrying
+#   - Stoat-<version>-x86_64.AppImage     (the AppImage the updater swaps over)
+#   - Stoat-<version>-x86_64.AppImage.sha256
+#   - latest.json                         (the linux update feed)
+#   - Stoat-<version>-x86_64.tar.gz       (fallback: the packaged app dir)
+# Copy latest.json and the AppImage to the Caddy feed directory
+# (/stoat-assets/stoat-updates/linux/; the prerelease channel to
+# /stoat-assets/stoat-updates/linux/prerelease/) — the AppImage is served next
+# to its feed json.
+name: selfhost release
 
 on:
   push:
@@ -156,4 +165,177 @@ jobs:
             out/make/squirrel.windows/x64/*.exe
             out/make/squirrel.windows/x64/*.nupkg
             out/make/squirrel.windows/x64/RELEASES
+          if-no-files-found: error
+
+  # Arch-based distros (CachyOS) do not always ship fuse2. The AppImage users
+  # get here can be run either way: `pacman -S fuse2` for a direct run, or
+  # APPIMAGE_EXTRACT_AND_RUN=1 to run it without fuse2. The tar.gz fallback is
+  # the third option — it is the packaged app dir, runnable as-is. Electron's
+  # system libraries (gtk3, nss, libxss, …) come from the distro's package
+  # manager; the build itself needs nothing but bash and curl.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # same reason as the windows job: no credentials during npm ci
+          persist-credentials: false
+
+      - name: Assets submodule
+        run: git -c submodule.assets.update=checkout submodule update --init --force assets
+
+      - name: Tag matches package.json
+        shell: bash
+        # a vX tag that ships a package with version Y releases a build nothing
+        # will ever update to
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg=$(node -p "require('./package.json').version")
+          echo "tag=$tag package=$pkg"
+          if [ "$tag" != "$pkg" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json version $pkg" >&2
+            exit 1
+          fi
+
+      - name: Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Type-check and lint
+        # same teeing as the windows job so a failure is readable from the
+        # ci-log release; PIPESTATUS keeps tsc's/eslint's exit code, not tee's
+        run: |
+          npx tsc --noEmit 2>&1 | tee make.log
+          tsc_status=${PIPESTATUS[0]}
+          [ "$tsc_status" -eq 0 ] || exit "$tsc_status"
+          npx eslint src 2>&1 | tee -a make.log
+          exit "${PIPESTATUS[0]}"
+
+      # The suite that guards this range, same as the windows job. Without it a
+      # green release proves only that it builds.
+      - name: Tests
+        shell: bash
+        run: |
+          npm test 2>&1 | tee -a make.log
+          npm_status=${PIPESTATUS[0]}
+          [ "$npm_status" -eq 0 ] || exit "$npm_status"
+          npm run test:voicekeys 2>&1 | tee -a make.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Package and build the AppImage
+        shell: bash
+        # out/Stoat-linux-x64 is the packaged app; the AppDir wraps it with an
+        # AppRun. --no-sandbox matches the repo's own start script: the SUID bit
+        # on chrome-sandbox does not survive every AppImage toolchain.
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          npx electron-forge package --platform=linux --arch=x64 2>&1 | tee -a make.log
+          mkdir -p AppDir
+          cp -a out/Stoat-linux-x64/. AppDir/
+          cat > AppDir/AppRun <<'APPRUN'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/stoat-desktop" --no-sandbox "$@"
+          APPRUN
+          chmod 755 AppDir/AppRun
+          cp chat.stoat.StoatDesktop.desktop AppDir/
+          cp assets/desktop/hicolor/512x512.png AppDir/chat.stoat.StoatDesktop.png
+          cp assets/desktop/hicolor/512x512.png AppDir/.DirIcon
+          # AppStream metadata: appimagetool looks for the .appdata.xml name
+          mkdir -p AppDir/usr/share/metainfo
+          cp chat.stoat.StoatDesktop.metainfo.xml \
+            AppDir/usr/share/metainfo/chat.stoat.StoatDesktop.appdata.xml
+          # appimagetool checks that every file is readable and executable by
+          # everyone; the AppDir copy can carry 0600/0700 modes from the
+          # toolchain, and a 0700 AppDir fails the whole build
+          chmod -R a+rX AppDir
+          chmod a+rx AppDir/AppRun
+          # built in extract-and-run mode: the runner has no fuse2
+          curl -fsSL -o /tmp/appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod 755 /tmp/appimagetool.AppImage
+          # appimagetool does not create the output directory itself
+          mkdir -p dist
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 \
+            /tmp/appimagetool.AppImage AppDir "dist/Stoat-$VERSION-x86_64.AppImage"
+
+      - name: Checksums, feed json and the tar.gz fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          APPIMAGE="dist/Stoat-$VERSION-x86_64.AppImage"
+          # full "<hash>  <file>" format so `sha256sum -c` works on it directly
+          sha256sum "$APPIMAGE" > "$APPIMAGE.sha256"
+          SIZE=$(stat -c%s "$APPIMAGE")
+          SHA=$(awk '{print $1}' "$APPIMAGE.sha256")
+          printf '{\n  "version": "%s",\n  "file": "Stoat-%s-x86_64.AppImage",\n  "size": %s,\n  "sha256": "%s"\n}\n' \
+            "$VERSION" "$VERSION" "$SIZE" "$SHA" > dist/latest.json
+          # rolling-distro fallback: the packaged app dir, runnable as-is
+          tar -czf "dist/Stoat-$VERSION-x86_64.tar.gz" -C out Stoat-linux-x64
+
+      - name: Release channel
+        id: channel
+        shell: bash
+        # same rule as the windows job: a tag whose tree carries .github/prerelease
+        # is a Prerelease-channel candidate
+        run: |
+          if [ -f .github/prerelease ]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Publish release
+        # the AppImage, its checksum, the feed json and the tarball; copy
+        # latest.json and the AppImage to the Caddy feed directory to publish
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          draft: false
+          prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            dist/Stoat-*-x86_64.AppImage
+            dist/Stoat-*-x86_64.AppImage.sha256
+            dist/latest.json
+            dist/Stoat-*-x86_64.tar.gz
+
+      - name: Make sure a log exists for the failure release
+        if: failure()
+        shell: bash
+        # the build can fail before anything writes make.log (checkout, submodule,
+        # npm ci); the release would then carry no log at all
+        run: |
+          if [ ! -f make.log ]; then
+            echo "The build failed before the first make.log write; see the run page: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > make.log
+          fi
+          ls -l make.log
+
+      - name: Publish the build log on failure
+        if: failure()
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          # prerelease only, same as the windows job: readable without auth
+          tag_name: ci-log-${{ github.run_id }}-linux
+          target_commitish: ${{ github.sha }}
+          name: CI build log (failed linux run ${{ github.run_id }})
+          body: "Public copy of the failed linux build log so it can be read without authentication."
+          files: make.log
+          draft: false
+          prerelease: true
+          generate_release_notes: false
+
+      - name: Keep artifacts too
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          path: |
+            dist/Stoat-*-x86_64.AppImage
+            dist/Stoat-*-x86_64.AppImage.sha256
+            dist/latest.json
+            dist/Stoat-*-x86_64.tar.gz
           if-no-files-found: error
