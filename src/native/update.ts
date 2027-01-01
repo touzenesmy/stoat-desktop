@@ -42,6 +42,7 @@ import {
 } from "./linuxUpdater";
 import { extractNupkg } from "./nupkg";
 import { beginQuit, cancelQuit } from "./quitState";
+import { UPDATE_RELAUNCH_FLAG } from "./relaunchLock";
 import { commitRollbackStage, verifyRollbackCleanup } from "./rollback";
 import {
   hasErrorLine,
@@ -1066,9 +1067,22 @@ function startLinuxUpdateChecks(): void {
 /** The first start of a freshly installed AppImage: healthy within 60 s? */
 function scheduleHealthConfirm(target: string): void {
   let settled = false;
+  const watched: BrowserWindow[] = [];
+
+  /** Drop every watch: whichever path settles, the next launch starts clean. */
+  const stopWatching = () => {
+    app.off("browser-window-created", onCreated);
+    app.off("browser-window-focus", confirm);
+    for (const win of watched) {
+      if (win.isDestroyed()) continue;
+      win.webContents.off("did-finish-load", confirm);
+    }
+  };
+
   const timer = setTimeout(() => {
     if (settled) return;
     settled = true;
+    stopWatching();
     void rollbackInstalledUpdate({
       appimagePath: appimagePath(),
       userDataDir: app.getPath("userData"),
@@ -1090,6 +1104,7 @@ function scheduleHealthConfirm(target: string): void {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
+    stopWatching();
     void confirmInstalledUpdate({
       appimagePath: appimagePath(),
       userDataDir: app.getPath("userData"),
@@ -1097,21 +1112,14 @@ function scheduleHealthConfirm(target: string): void {
     publish({ phase: "updated", current: app.getVersion(), latest: target });
   };
   const onCreated = (_event: unknown, win: BrowserWindow) => {
+    watched.push(win);
     win.webContents.once("did-finish-load", confirm);
   };
   app.on("browser-window-created", onCreated);
-  app.once("browser-window-focus", () => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    void confirmInstalledUpdate({
-      appimagePath: appimagePath(),
-      userDataDir: app.getPath("userData"),
-    });
-    publish({ phase: "updated", current: app.getVersion(), latest: target });
-  });
+  app.once("browser-window-focus", confirm);
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
+    watched.push(win);
     win.webContents.once("did-finish-load", confirm);
   }
 }
@@ -1165,6 +1173,13 @@ async function checkLinuxFeed(manual: boolean): Promise<void> {
   publishTransient({ phase: "uptodate", current: app.getVersion() }, 6000);
 }
 
+/**
+ * The whole-transfer bound on an AppImage pull: a feed server that answers 200
+ * and then stalls would otherwise hold the "downloading" pill forever. The
+ * abort keeps the `.part`, so the next check resumes from where it stopped.
+ */
+export const LINUX_DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
+
 /** Pull the declared AppImage down, verified, ready for the user's click. */
 async function linuxDownload(feed: LinuxFeed): Promise<void> {
   publish({ phase: "downloading", current: app.getVersion() });
@@ -1175,6 +1190,7 @@ async function linuxDownload(feed: LinuxFeed): Promise<void> {
       filename: feed.file,
       size: feed.size,
       sha256: feed.sha256,
+      timeoutMs: LINUX_DOWNLOAD_TIMEOUT_MS,
     });
     linuxDownloaded = {
       version: feed.version,
@@ -1254,8 +1270,14 @@ async function installLinuxUpdate(): Promise<void> {
     beginQuit();
     // The new AppImage is a fresh executable: spawn it detached so it outlives
     // this process (an exec of it would replace this image), then quit. Its
-    // first start confirms the update — or rolls the `.prev` back.
-    const child = spawn(appimage, [], { detached: true, stdio: "ignore" });
+    // first start confirms the update — or rolls the `.prev` back. The flag
+    // says so in its argv: this process is still quitting and holds the
+    // single-instance lock for another second or two, and the new build needs
+    // to retry that lock rather than quit when it loses.
+    const child = spawn(appimage, [UPDATE_RELAUNCH_FLAG], {
+      detached: true,
+      stdio: "ignore",
+    });
     child.unref();
     app.quit();
     // last resort, deliberately NOT unref'd: if some handler stalls the quit,

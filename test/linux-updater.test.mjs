@@ -65,6 +65,15 @@ const aServer = http.createServer((req, res) => {
     // headers only: fetch must abort on the timeout, never finish
     return;
   }
+  if (req.url === "/stall-body") {
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": "100",
+    });
+    res.write(Buffer.from("abcd"));
+    // a few bytes and then nothing more, ever: the transfer must abort
+    return;
+  }
   res.writeHead(404);
   res.end("not found\n");
 });
@@ -404,6 +413,26 @@ const dlDir = (name) => path.join(tmpRoot, "dl", name);
   );
 }
 
+{
+  const destDir = dlDir("timeout");
+  const error = await lu
+    .downloadAppImage({
+      url: `${aBase}/stall-body`,
+      destDir,
+      filename: FILE,
+      size: 100,
+      sha256: bodySha,
+      timeoutMs: 50,
+    })
+    .then(() => null)
+    .catch((e) => e.message);
+  is(
+    "download: a stalled transfer aborts on the timeout and keeps the .part",
+    [error, fs.readFileSync(path.join(destDir, `${FILE}.part`), "utf8")],
+    ["linux updater: download timed out after 50ms", "abcd"],
+  );
+}
+
 // --- install / rollback / confirm ---------------------------------------------
 
 const appDirA = path.join(tmpRoot, "appdir-a");
@@ -497,14 +526,17 @@ await lu.installAppImage({
   from: "1.7.4",
   to: "1.7.5",
 });
+// a swap that died mid-rename can leave a .new next to the running build
+fs.writeFileSync(path.join(appDirA, `${FILE}.new`), "half swapped bytes");
 await lu.confirmInstalledUpdate({ appimagePath: appimageA, userDataDir: userDataA });
 is(
-  "confirm: a healthy relaunch drops the .prev and the marker",
+  "confirm: a healthy relaunch drops the .prev, a stale .new and the marker",
   [
     fs.existsSync(path.join(appDirA, `${FILE}.prev`)),
+    fs.existsSync(path.join(appDirA, `${FILE}.new`)),
     fs.existsSync(path.join(userDataA, "update-pending.json")),
   ],
-  [false, false],
+  [false, false, false],
 );
 
 is(
@@ -535,6 +567,97 @@ is(
   path.join(tmpRoot, "mk", "update-pending.json"),
 );
 
+// --- relaunchLock.ts: the update relaunch retries for the instance lock -------
+
+const { outputFiles: lockOut } = await build({
+  entryPoints: [path.join(repoRoot, "src/native/relaunchLock.ts")],
+  bundle: true,
+  format: "esm",
+  write: false,
+  platform: "node",
+  target: "node20",
+});
+const rl = await import(
+  "data:text/javascript;base64," +
+    Buffer.from(lockOut[0].text).toString("base64")
+);
+
+/** Options wired to a fake clock, recording every lock attempt and every wait. */
+const lockHarness = (argv, requestLock, extra) => {
+  const sleeps = [];
+  const at = [];
+  let clock = 0;
+  let calls = 0;
+  return {
+    sleeps,
+    at,
+    options: {
+      argv,
+      requestLock: () => {
+        at.push(clock);
+        calls += 1;
+        return requestLock(calls);
+      },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+      now: () => clock,
+      ...extra,
+    },
+  };
+};
+
+is(
+  "relaunchLock: only the relaunch argv retries",
+  [
+    rl.UPDATE_RELAUNCH_FLAG,
+    rl.isUpdateRelaunchArgv(["/opt/stoat/stoat"]),
+    rl.isUpdateRelaunchArgv(["/opt/stoat/stoat", rl.UPDATE_RELAUNCH_FLAG]),
+  ],
+  ["--stoat-update-relaunch", false, true],
+);
+{
+  const plain = lockHarness(["/opt/stoat/stoat"], () => false);
+  is(
+    "relaunchLock: a plain second instance quits without retrying",
+    [
+      await rl.acquireInstanceLock(plain.options),
+      plain.at.length,
+      plain.sleeps,
+    ],
+    [false, 1, []],
+  );
+}
+{
+  const relaunch = lockHarness(["--stoat-update-relaunch"], (n) => n === 3);
+  is(
+    "relaunchLock: a relaunch retries until the lock frees up",
+    [
+      await rl.acquireInstanceLock(relaunch.options),
+      relaunch.at.length,
+      relaunch.sleeps,
+    ],
+    [true, 3, [250, 250]],
+  );
+}
+{
+  const hopeless = lockHarness(["--stoat-update-relaunch"], () => false, {
+    timeoutMs: 1000,
+    retryMs: 250,
+  });
+  is(
+    "relaunchLock: a relaunch that never gets the lock gives up at the cap",
+    [
+      await rl.acquireInstanceLock(hopeless.options),
+      hopeless.at.length,
+      hopeless.at,
+      hopeless.sleeps,
+    ],
+    [false, 5, [0, 250, 500, 750, 1000], [250, 250, 250, 250]],
+  );
+}
+
 // --- Part B: update.ts on linux with APPIMAGE set ------------------------------
 
 const appDir = path.join(tmpRoot, "appdir");
@@ -558,6 +681,8 @@ let appVersion = "1.7.4";
 let currentChannel = "main";
 let mainFeed = JSON.stringify(v5Feed);
 let preFeed = JSON.stringify({ ...v5Feed, version: "1.7.3" });
+/** flip this while a pull is in flight: headers sent, 4 bytes, then silence */
+let stallDownload = false;
 let feedStatus = 200;
 const feedRequests = [];
 const bServer = http.createServer((req, res) => {
@@ -578,6 +703,11 @@ const bServer = http.createServer((req, res) => {
     return;
   }
   if (req.url === `/linux/${FILE}`) {
+    if (stallDownload) {
+      res.writeHead(200, { "Content-Length": v5Bytes.length });
+      res.write(v5Bytes.subarray(0, 4));
+      return;
+    }
     res.writeHead(200, { "Content-Length": v5Bytes.length });
     res.end(v5Bytes);
     return;
@@ -607,6 +737,13 @@ const makeWindow = () => {
         const list = listeners.get(name) ?? [];
         list.push({ fn, once: true });
         listeners.set(name, list);
+      },
+      off: (name, fn) => {
+        const list = listeners.get(name) ?? [];
+        const idx = list.findIndex((entry) => entry.fn === fn);
+        if (idx !== -1) list.splice(idx, 1);
+        if (list.length) listeners.set(name, list);
+        else listeners.delete(name);
       },
       fire: (name) => {
         const list = listeners.get(name) ?? [];
@@ -648,6 +785,13 @@ const appFake = {
     const list = appListeners.get(name) ?? [];
     list.push({ fn, once: true });
     appListeners.set(name, list);
+  },
+  off: (name, fn) => {
+    const list = appListeners.get(name) ?? [];
+    const idx = list.findIndex((entry) => entry.fn === fn);
+    if (idx !== -1) list.splice(idx, 1);
+    if (list.length) appListeners.set(name, list);
+    else appListeners.delete(name);
   },
 };
 const autoUpdater = {
@@ -808,6 +952,8 @@ function fireAppEvent(name) {
   if (keep.length) appListeners.set(name, keep);
   else appListeners.delete(name);
 }
+const appListenerCounts = (names) =>
+  Object.fromEntries(names.map((n) => [n, (appListeners.get(n) ?? []).length]));
 
 // --- scenarios ------------------------------------------------------------------
 
@@ -860,7 +1006,13 @@ function fireAppEvent(name) {
     "S1: the new AppImage is spawned detached and the app quits",
     [spawns, quits.length > 0],
     [
-      [{ cmd: appimagePath, args: [], opts: { detached: true, stdio: "ignore" } }],
+      [
+        {
+          cmd: appimagePath,
+          args: ["--stoat-update-relaunch"],
+          opts: { detached: true, stdio: "ignore" },
+        },
+      ],
       true,
     ],
   );
@@ -876,6 +1028,10 @@ function fireAppEvent(name) {
     markerPath,
     JSON.stringify({ from: "1.7.4", to: "1.7.5", at: Date.now() }),
   );
+  const watchBefore = appListenerCounts([
+    "browser-window-created",
+    "browser-window-focus",
+  ]);
   const m = await loadUpdateModule("applied");
   m.startUpdateChecks();
   is("S2: the applied marker confirms instead of failing", m.updateState().phase, "idle");
@@ -893,6 +1049,11 @@ function fireAppEvent(name) {
     "S2: the state reports the update",
     states.some((s) => s.phase === "updated" && s.latest === "1.7.5"),
     true,
+  );
+  is(
+    "S2: the confirming focus leaves no watch listeners behind",
+    appListenerCounts(["browser-window-created", "browser-window-focus"]),
+    watchBefore,
   );
   await sweep();
 }
@@ -933,6 +1094,10 @@ function fireAppEvent(name) {
     markerPath,
     JSON.stringify({ from: "1.7.4", to: "1.7.5", at: Date.now() }),
   );
+  const watchBefore = appListenerCounts([
+    "browser-window-created",
+    "browser-window-focus",
+  ]);
   const m = await loadUpdateModule("timeout");
   m.startUpdateChecks();
   const t = timers.find((x) => x.ms === 60000);
@@ -951,6 +1116,11 @@ function fireAppEvent(name) {
       m.updateState().phase === "failed" && m.updateState().latest === "1.7.5"
     ),
     true,
+  );
+  is(
+    "S4: the 60 s timeout leaves no watch listeners behind",
+    appListenerCounts(["browser-window-created", "browser-window-focus"]),
+    watchBefore,
   );
   await sweep();
 }
@@ -1089,6 +1259,10 @@ function fireAppEvent(name) {
   windows.push(win);
   const createdBefore = (appListeners.get("browser-window-created") ?? [])
     .length;
+  const watchBefore = appListenerCounts([
+    "browser-window-created",
+    "browser-window-focus",
+  ]);
   const m = await loadUpdateModule("hidden");
   m.startUpdateChecks();
   // the applied marker registered a browser-window-created listener: the
@@ -1110,6 +1284,167 @@ function fireAppEvent(name) {
     "S8: the state reports the update",
     states.some((s) => s.phase === "updated" && s.latest === "1.7.5"),
     true,
+  );
+  is(
+    "S8: the load confirms and the watch listeners are removed",
+    appListenerCounts(["browser-window-created", "browser-window-focus"]),
+    watchBefore,
+  );
+  await sweep();
+}
+
+{
+  // S9: a channel switch downloads the build the new channel points at, so the
+  // download URL must come from the channel just switched to, not the one that
+  // was just left
+  appVersion = "1.7.4";
+  fs.writeFileSync(appimagePath, "old appimage bytes");
+  fs.rmSync(markerPath, { force: true });
+  fs.rmSync(prevPath, { force: true });
+  const m = await loadUpdateModule("channel-switch");
+  m.startUpdateChecks();
+  await sweep();
+  const r1 = await m.setChannel("prerelease");
+  is(
+    "S9: the prerelease feed offers an older build",
+    [r1.relation, r1.latest],
+    ["rollback", "1.7.3"],
+  );
+  const mark = feedRequests.length;
+  const r2 = await m.setChannel("main");
+  is(
+    "S9: the switch back offers the newer build",
+    [r2.relation, r2.latest],
+    ["upgrade", "1.7.5"],
+  );
+  is(
+    "S9: the switch back downloads from the main channel, not the prerelease one",
+    [
+      feedRequests.slice(mark),
+      fs.readFileSync(stagedPath).toString(),
+      m.updateState().phase,
+    ],
+    [
+      ["/linux/latest.json", `/linux/${FILE}`],
+      "new appimage bytes v5",
+      "downloaded",
+    ],
+  );
+  await sweep();
+}
+
+{
+  // S10: the feed answers and then stalls -> the deadline aborts the pull
+  appVersion = "1.7.4";
+  fs.writeFileSync(appimagePath, "old appimage bytes");
+  fs.rmSync(markerPath, { force: true });
+  fs.rmSync(prevPath, { force: true });
+  const partPath = path.join(userDataDir, "update-download", `${FILE}.part`);
+  fs.rmSync(partPath, { force: true });
+  const m = await loadUpdateModule("stall");
+  m.startUpdateChecks();
+  await sweep();
+  stallDownload = true;
+  const pending = m.checkNow();
+  await poll(() => {
+    const size = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+    return size > 0;
+  });
+  const t = timers.find((x) => x.ms === m.LINUX_DOWNLOAD_TIMEOUT_MS);
+  is(
+    "S10: the download carries the whole-transfer deadline",
+    [Boolean(t), m.LINUX_DOWNLOAD_TIMEOUT_MS],
+    [true, 15 * 60 * 1000],
+  );
+  realClearTimeout(t.id);
+  t.fn();
+  await pending;
+  is(
+    "S10: the deadline aborts the stalled pull",
+    [m.updateState().phase, m.updateState().error],
+    [
+      "checkerror",
+      "Error: linux updater: download timed out after 900000ms",
+    ],
+  );
+  is(
+    "S10: the stalled pull keeps its .part for the next resume",
+    fs.readFileSync(partPath, "utf8"),
+    v5Bytes.subarray(0, 4).toString(),
+  );
+  stallDownload = false;
+  await sweep();
+}
+
+{
+  // S11: the 60 s timeout with a watched window destroyed before it fires —
+  // stopWatching() must skip it instead of reading its webContents, which real
+  // Electron throws "Object has been destroyed" on. Left throwing, it aborts
+  // the timer callback before rollbackInstalledUpdate() ever runs
+  appVersion = "1.7.5";
+  fs.writeFileSync(appimagePath, v5Bytes);
+  fs.writeFileSync(prevPath, "old appimage bytes");
+  fs.writeFileSync(
+    markerPath,
+    JSON.stringify({ from: "1.7.4", to: "1.7.5", at: Date.now() }),
+  );
+  const doomed = makeWindow();
+  let destroyed = false;
+  const watchedNames = [];
+  const liveWebContents = doomed.webContents;
+  const guarded = {
+    once: (name, fn) => {
+      watchedNames.push(name);
+      liveWebContents.once(name, fn);
+    },
+    off: (name, fn) => liveWebContents.off(name, fn),
+  };
+  Object.defineProperty(doomed, "isDestroyed", { value: () => destroyed });
+  Object.defineProperty(doomed, "webContents", {
+    get: () => {
+      if (destroyed) throw new TypeError("Object has been destroyed");
+      return guarded;
+    },
+  });
+  const watchBefore = appListenerCounts([
+    "browser-window-created",
+    "browser-window-focus",
+  ]);
+  const m = await loadUpdateModule("destroyed-window");
+  m.startUpdateChecks();
+  const created = appListeners.get("browser-window-created") ?? [];
+  created.at(-1).fn(undefined, doomed);
+  is("S11: the created window is watched", watchedNames, ["did-finish-load"]);
+  destroyed = true;
+  const t = timers.find((x) => x.ms === 60000);
+  let threw = null;
+  try {
+    t.fn();
+  } catch (err) {
+    threw = String(err);
+  }
+  is("S11: the timeout does not throw on a destroyed window", threw, null);
+  is(
+    "S11: the timeout still rolls the old build back",
+    await poll(
+      () => fs.readFileSync(appimagePath).toString() === "old appimage bytes",
+    ),
+    true,
+  );
+  is("S11: the timeout clears the marker", !fs.existsSync(markerPath), true);
+  is(
+    "S11: the state reports the failure",
+    await poll(
+      () =>
+        m.updateState().phase === "failed" &&
+        m.updateState().latest === "1.7.5",
+    ),
+    true,
+  );
+  is(
+    "S11: the destroyed watch leaves no listeners behind",
+    appListenerCounts(["browser-window-created", "browser-window-focus"]),
+    watchBefore,
   );
   await sweep();
 }

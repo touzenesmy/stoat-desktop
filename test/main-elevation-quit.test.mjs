@@ -17,7 +17,11 @@
 // destroys the window and exits through the quit path (not app.exit); "Quit now"
 // while an update is installing destroys the window (the regression assertion —
 // pre-fix the window stayed alive and hidden), arms the settle callback and the
-// 3-minute cap, and only exits once the install settles.
+// 3-minute cap, and only exits once the install settles; and a launch that loses
+// the single-instance lock while its argv carries --stoat-update-relaunch (the
+// AppImage updater spawns the new build before this process lets go of the lock)
+// retries until the lock frees up and then becomes the primary, while a lost lock
+// without that flag still quits at once.
 
 import { build } from "esbuild";
 import assert from "node:assert/strict";
@@ -306,6 +310,11 @@ class FakeWindow {
   }
 }
 
+// Every requestSingleInstanceLock() attempt, answered from a queue of booleans.
+// An empty queue means the lock is free; a queued false makes the attempt fail,
+// which is what the update relaunch retries.
+const lockState = { calls: 0, queue: null };
+
 const app = {
   commandLine: {
     appendSwitch: (name) => switches.add(name),
@@ -316,7 +325,12 @@ const app = {
   on(name, fn) {
     appEvents.on(name, fn);
   },
-  requestSingleInstanceLock: () => true,
+  requestSingleInstanceLock() {
+    lockState.calls += 1;
+    if (lockState.queue === null) return true;
+    const next = lockState.queue.shift();
+    return next === undefined ? false : Boolean(next);
+  },
   setDesktopName() {},
   isReady: () => true,
   isPackaged: false,
@@ -691,6 +705,91 @@ await flush();
   await flush();
   is("installing quit: exit after settle", appState.exited, true);
   is("installing quit: quit path after settle", appState.exitedByExit, false);
+}
+
+// --- 4. the update relaunch retries for the instance lock ---------------------------
+
+// A second import of main.ts, because the lock is taken once at module scope: the
+// first bundle above took it on the first try, so this one is the relaunch that
+// races the outgoing instance and has to retry. relaunchLock is not in STUBS, so
+// the resolver above leaves it pointing at the real module. Every launch carries
+// its own marker so the bundle text — and with it the data: URL — differs; Node
+// serves the same URL from its module map without running it again.
+const importRelaunchedMain = async (marker) => {
+  const relaunched = await build({
+    stdin: {
+      contents: `import * as mainModule from "./main";
+export const mainMod = mainModule;
+export const launch = "${marker}";
+`,
+      resolveDir: path.join(repoRoot, "src"),
+    },
+    bundle: true,
+    format: "esm",
+    write: false,
+    platform: "node",
+    target: "node20",
+    define: { __dirname: JSON.stringify(tmpRoot) },
+    plugins: [stubPlugin()],
+  });
+  await import(
+    "data:text/javascript;base64," +
+      Buffer.from(relaunched.outputFiles[0].text).toString("base64")
+  );
+};
+
+resetLaunch();
+lockState.calls = 0;
+lockState.queue = [false, false, true];
+dialogState.response = 1;
+process.argv.push("--stoat-update-relaunch");
+{
+  const readyListeners = appEvents.listenerCount("ready");
+  const windowsBefore = createdWindows.length;
+  await importRelaunchedMain("relaunched");
+  is(
+    "relaunch: no window before the lock frees",
+    createdWindows.length,
+    windowsBefore,
+  );
+  is(
+    "relaunch: no primary handlers before the lock frees",
+    appEvents.listenerCount("ready"),
+    readyListeners,
+  );
+  is("relaunch: two attempts so far", lockState.calls, 2);
+  await new Promise((resolve) => realSetTimeout(resolve, 300));
+  is("relaunch: lock taken on the third attempt", lockState.calls, 3);
+  is(
+    "relaunch: primary set up after the retry",
+    appEvents.listenerCount("ready"),
+    readyListeners + 1,
+  );
+  appEvents.emit("ready");
+  await flush();
+  await flush();
+  const w = win();
+  is("relaunch: window created", createdWindows.length > windowsBefore, true);
+  is("relaunch: window alive", w.destroyed, false);
+}
+process.argv.pop("--stoat-update-relaunch");
+
+// --- 5. a lost lock without the relaunch flag quits at once ---------------------------
+
+resetLaunch();
+lockState.calls = 0;
+lockState.queue = [false];
+{
+  const readyListeners = appEvents.listenerCount("ready");
+  const windowsBefore = createdWindows.length;
+  await importRelaunchedMain("lost-lock");
+  is("lost lock: one attempt, no retry", lockState.calls, 1);
+  is(
+    "lost lock: no primary handlers registered",
+    appEvents.listenerCount("ready"),
+    readyListeners,
+  );
+  is("lost lock: no window", createdWindows.length, windowsBefore);
 }
 
 // --- cleanup ------------------------------------------------------------------------

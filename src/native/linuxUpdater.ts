@@ -227,7 +227,15 @@ export async function downloadAppImage(
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   if (options.timeoutMs && options.timeoutMs > 0) {
-    timer = setTimeout(() => controller.abort(), options.timeoutMs);
+    timer = setTimeout(
+      () =>
+        controller.abort(
+          new Error(
+            `linux updater: download timed out after ${options.timeoutMs}ms`,
+          ),
+        ),
+      options.timeoutMs,
+    );
   }
   const external = options.signal;
   const onExternalAbort = () => controller.abort();
@@ -416,7 +424,8 @@ export async function rollbackInstalledUpdate(options: {
 }
 
 /**
- * Confirm a healthy update relaunch: drop the `.prev` and clear the marker.
+ * Confirm a healthy update relaunch: drop the `.prev`, a stale `.new` (a swap
+ * that died mid-rename can leave one next to the running build) and the marker.
  */
 export async function confirmInstalledUpdate(options: {
   appimagePath: string;
@@ -426,6 +435,8 @@ export async function confirmInstalledUpdate(options: {
   const dir = path.dirname(appimagePath);
   const name = path.basename(appimagePath);
   const prevPath = path.join(dir, `${name}.prev`);
+  const newPath = path.join(dir, `${name}.new`);
   await removeIfExists(prevPath);
+  await removeIfExists(newPath);
   await removeIfExists(pendingMarkerPath(userDataDir));
 }

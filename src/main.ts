@@ -28,6 +28,10 @@ import {
   parsePopoutFeatures,
   popoutWindowOptions,
 } from "./native/popout";
+import {
+  acquireInstanceLock,
+  isUpdateRelaunchArgv,
+} from "./native/relaunchLock";
 import { writeStartupLog } from "./native/startupLog";
 import { initTray, refreshTrayMenu } from "./native/tray";
 import {
@@ -93,9 +97,33 @@ if (!config.hardwareAcceleration) {
 // (`--squirrel-updated`, `--squirrel-obsolete`): electron-squirrel-startup quits
 // them, but taking the lock first would signal the running app and (before 1.6.14
 // learned to ignore it) pull a hidden window to the front mid-update.
+//
+// The AppImage updater spawns the new build detached and then quits, so that
+// build starts while this process still holds the lock. Its argv carries
+// --stoat-update-relaunch, so a relaunch that loses the first try retries for a
+// few seconds instead of quitting; one that never gets the lock exits quietly.
 const acquiredLock = !started && app.requestSingleInstanceLock();
 
 if (acquiredLock) {
+  setupPrimary();
+} else if (!started && isUpdateRelaunchArgv(process.argv)) {
+  void acquireInstanceLock({
+    argv: process.argv,
+    requestLock: () => app.requestSingleInstanceLock(),
+  }).then((acquired) => {
+    if (acquired) {
+      setupPrimary();
+      return;
+    }
+    console.warn("update: the relaunch could not take the instance lock");
+    app.quit();
+  });
+} else {
+  app.quit();
+}
+
+/** Window, tray, ipc and quit handling for the instance owning the lock. */
+function setupPrimary(): void {
   if (process.platform === "linux") {
     app.setDesktopName("chat.stoat.StoatDesktop");
   }
@@ -409,6 +437,4 @@ if (acquiredLock) {
       app.quit();
     });
   });
-} else {
-  app.quit();
 }
