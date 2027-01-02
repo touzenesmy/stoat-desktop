@@ -433,6 +433,62 @@ const dlDir = (name) => path.join(tmpRoot, "dl", name);
   );
 }
 
+{
+  // fetch rejecting at the headers phase: everything between arming the timeout
+  // and attaching the abort listener must clean up after itself, or a failed
+  // download leaves a 15-minute timer armed and a listener attached. Part A runs
+  // before the timers spy below, so track arming with a local spy.
+  // undici also routes its internal timers through globalThis.setTimeout, so
+  // only track the timeout the download itself arms (timeoutMs: 1000).
+  const armedTimers = [];
+  const realTimeout = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    const id = realTimeout(fn, ms, ...rest);
+    if (ms === 1000) armedTimers.push(id);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    const idx = armedTimers.indexOf(id);
+    if (idx !== -1) armedTimers.splice(idx, 1);
+    return realClear(id);
+  };
+  const aborts = { added: 0, removed: 0 };
+  const external = {
+    aborted: false,
+    addEventListener() {
+      aborts.added += 1;
+    },
+    removeEventListener() {
+      aborts.removed += 1;
+    },
+  };
+  let error = "(no throw)";
+  try {
+    await lu.downloadAppImage({
+      url: "https://feed.example.test/linux/x",
+      destDir: dlDir("headers-reject"),
+      filename: FILE,
+      size: bodyBytes.length,
+      sha256: bodySha,
+      timeoutMs: 1000,
+      fetchImpl: async () => {
+        throw new TypeError("fetch failed");
+      },
+      signal: external,
+    });
+  } catch (e) {
+    error = e.message;
+  }
+  globalThis.setTimeout = realTimeout;
+  globalThis.clearTimeout = realClear;
+  is(
+    "download: a headers-phase fetch failure clears the timeout and the listener",
+    [error, armedTimers.length, aborts],
+    ["fetch failed", 0, { added: 1, removed: 1 }],
+  );
+}
+
 // --- install / rollback / confirm ---------------------------------------------
 
 const appDirA = path.join(tmpRoot, "appdir-a");
@@ -724,6 +780,7 @@ process.env.APPIMAGE = appimagePath;
 const switchValues = new Map([["updater-feed", feedUrl]]);
 const quits = [];
 const spawns = [];
+const children = [];
 const states = [];
 const ipcHandlers = new Map();
 /** A window stub whose webContents can fire did-finish-load and friends. */
@@ -838,7 +895,20 @@ export const shell = {};`
 export const cancelQuit = () => {};`
               : `export const spawn = (cmd, args, opts) => {
   globalThis.__S.spawns.push({ cmd, args, opts });
-  return { unref() {} };
+  const listeners = new Map();
+  const child = {
+    unref() {},
+    on(name, fn) {
+      const list = listeners.get(name) ?? [];
+      list.push(fn);
+      listeners.set(name, list);
+    },
+    emit(name, ...rest) {
+      for (const fn of listeners.get(name) ?? []) fn(...rest);
+    },
+  };
+  globalThis.__S.children.push(child);
+  return child;
 };`,
     }));
   },
@@ -849,6 +919,7 @@ globalThis.__S = {
   ipcHandlers,
   windows,
   spawns,
+  children,
   get channel() {
     return currentChannel;
   },
@@ -1015,6 +1086,23 @@ const appListenerCounts = (names) =>
       ],
       true,
     ],
+  );
+  const child = globalThis.__S.children.at(-1);
+  const warns = [];
+  const realWarn = console.warn;
+  console.warn = (...args) => warns.push(args);
+  try {
+    child.emit(
+      "error",
+      Object.assign(new Error("spawn failed"), { code: "ENOENT" }),
+    );
+  } finally {
+    console.warn = realWarn;
+  }
+  is(
+    "S1: a child error is logged instead of crashing the quit",
+    [warns.length, String(warns[0][0])],
+    [1, "update: could not launch the new AppImage —"],
   );
   await sweep();
 }

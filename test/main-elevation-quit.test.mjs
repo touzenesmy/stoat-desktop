@@ -21,7 +21,8 @@
 // the single-instance lock while its argv carries --stoat-update-relaunch (the
 // AppImage updater spawns the new build before this process lets go of the lock)
 // retries until the lock frees up and then becomes the primary, while a lost lock
-// without that flag still quits at once.
+// without that flag still quits at once; and a relaunch whose retry wins the lock
+// after electron already emitted "ready" still becomes the primary.
 
 import { build } from "esbuild";
 import assert from "node:assert/strict";
@@ -315,6 +316,12 @@ class FakeWindow {
 // which is what the update relaunch retries.
 const lockState = { calls: 0, queue: null };
 
+// Whether the fake app considers electron ready. The relaunch retry resolves
+// from a promise that settles ~250 ms after import — after Electron already
+// emitted "ready" — so the flag lets one scenario import with the app already
+// ready and "ready" never emitted again.
+const readyFlag = { isReady: false };
+
 const app = {
   commandLine: {
     appendSwitch: (name) => switches.add(name),
@@ -332,7 +339,7 @@ const app = {
     return next === undefined ? false : Boolean(next);
   },
   setDesktopName() {},
-  isReady: () => true,
+  isReady: () => readyFlag.isReady,
   isPackaged: false,
   quit() {
     if (appState.isQuitting) return;
@@ -791,6 +798,61 @@ lockState.queue = [false];
   );
   is("lost lock: no window", createdWindows.length, windowsBefore);
 }
+
+// --- 6. the relaunch retry wins the lock after electron already emitted ready ----------
+
+// Scenario 4 retries before "ready" is emitted. The AppImage updater spawns the
+// new build while this process still holds the lock, and the retry sleeps 250 ms
+// — by the time it wins, Electron has already fired "ready" (once, after the main
+// script loaded). Registering the listener then would never see the event: no
+// window, no tray. Import with the app already ready and "ready" never emitted
+// again: the retry must dispatch the ready work itself.
+resetLaunch();
+lockState.calls = 0;
+// the retry loop's first attempt fires immediately and fails like scenario 4's;
+// the winning attempt lands ~250 ms after import, after "ready" would have fired
+lockState.queue = [false, false, true];
+readyFlag.isReady = true;
+dialogState.response = 1;
+process.argv.push("--stoat-update-relaunch");
+{
+  const readyListeners = appEvents.listenerCount("ready");
+  const windowsBefore = createdWindows.length;
+  const dialogsBefore = dialogState.calls;
+  await importRelaunchedMain("relaunched-after-ready");
+  is(
+    "relaunch after ready: no window before the lock frees",
+    createdWindows.length,
+    windowsBefore,
+  );
+  await new Promise((resolve) => realSetTimeout(resolve, 300));
+  is(
+    "relaunch after ready: lock taken on the third attempt",
+    lockState.calls,
+    3,
+  );
+  await flush();
+  await flush();
+  const w = win();
+  is(
+    "relaunch after ready: window created",
+    createdWindows.length > windowsBefore,
+    true,
+  );
+  is("relaunch after ready: window alive", w.destroyed, false);
+  is("relaunch after ready: window still listed", appState.windows.length, 1);
+  is(
+    "relaunch after ready: the elevation dialog ran",
+    dialogState.calls,
+    dialogsBefore + 1,
+  );
+  is(
+    "relaunch after ready: ready work dispatched, not registered",
+    appEvents.listenerCount("ready"),
+    readyListeners,
+  );
+}
+process.argv.pop("--stoat-update-relaunch");
 
 // --- cleanup ------------------------------------------------------------------------
 

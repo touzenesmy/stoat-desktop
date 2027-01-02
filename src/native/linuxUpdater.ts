@@ -244,67 +244,73 @@ export async function downloadAppImage(
     else external.addEventListener("abort", onExternalAbort, { once: true });
   }
 
-  let response = await fetchImpl(url, { headers, signal: controller.signal });
-  if (response.status === 416 && headers.Range) {
-    await response.body?.cancel().catch(() => undefined);
-    await removeIfExists(partPath);
-    resumedFrom = 0;
-    response = await fetchImpl(url, { signal: controller.signal });
-  }
-  if (response.status !== 200 && response.status !== 206) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error(
-      `linux updater: feed answered HTTP ${response.status} for ${filename}`,
-    );
-  }
-  const appending = response.status === 206 && resumedFrom > 0;
-  const handle = await fsp.open(partPath, appending ? "a" : "w");
-  let written = 0;
   try {
-    const contentLength = Number(response.headers.get("content-length")) || 0;
-    const total = size > 0 ? size : contentLength;
-    const body = response.body;
-    if (body) {
-      for await (const chunk of body as AsyncIterable<Uint8Array>) {
-        await handle.write(chunk);
-        written += chunk.byteLength;
-        const done = (appending ? resumedFrom : 0) + written;
-        if (total > 0) options.onProgress?.(Math.min(done, total), total);
-        if (total > 0 && done > total) {
-          throw new Error(
-            `linux updater: feed sent more bytes than the feed declares for ${filename}`,
-          );
+    let response = await fetchImpl(url, {
+      headers,
+      signal: controller.signal,
+    });
+    if (response.status === 416 && headers.Range) {
+      await response.body?.cancel().catch(() => undefined);
+      await removeIfExists(partPath);
+      resumedFrom = 0;
+      response = await fetchImpl(url, { signal: controller.signal });
+    }
+    if (response.status !== 200 && response.status !== 206) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(
+        `linux updater: feed answered HTTP ${response.status} for ${filename}`,
+      );
+    }
+    const appending = response.status === 206 && resumedFrom > 0;
+    const handle = await fsp.open(partPath, appending ? "a" : "w");
+    let written = 0;
+    try {
+      const contentLength = Number(response.headers.get("content-length")) || 0;
+      const total = size > 0 ? size : contentLength;
+      const body = response.body;
+      if (body) {
+        for await (const chunk of body as AsyncIterable<Uint8Array>) {
+          await handle.write(chunk);
+          written += chunk.byteLength;
+          const done = (appending ? resumedFrom : 0) + written;
+          if (total > 0) options.onProgress?.(Math.min(done, total), total);
+          if (total > 0 && done > total) {
+            throw new Error(
+              `linux updater: feed sent more bytes than the feed declares for ${filename}`,
+            );
+          }
         }
       }
+    } finally {
+      await handle.close();
     }
+
+    const stat = await fsp.stat(partPath);
+    if (stat.size !== size) {
+      await removeIfExists(partPath);
+      throw new Error(
+        `linux updater: size mismatch for ${filename}: got ${stat.size}, feed declares ${size}`,
+      );
+    }
+    const digest = await sha256File(partPath);
+    if (digest !== sha256) {
+      await removeIfExists(partPath);
+      throw new Error(
+        `linux updater: sha256 mismatch for ${filename}: got ${digest}, feed declares ${sha256}`,
+      );
+    }
+    await fsp.rename(partPath, finalPath);
+    await fsp.chmod(finalPath, 0o755);
+    return {
+      path: finalPath,
+      bytes: stat.size,
+      resumed: appending,
+      sha256: digest,
+    };
   } finally {
-    await handle.close();
     if (timer) clearTimeout(timer);
     if (external) external.removeEventListener("abort", onExternalAbort);
   }
-
-  const stat = await fsp.stat(partPath);
-  if (stat.size !== size) {
-    await removeIfExists(partPath);
-    throw new Error(
-      `linux updater: size mismatch for ${filename}: got ${stat.size}, feed declares ${size}`,
-    );
-  }
-  const digest = await sha256File(partPath);
-  if (digest !== sha256) {
-    await removeIfExists(partPath);
-    throw new Error(
-      `linux updater: sha256 mismatch for ${filename}: got ${digest}, feed declares ${sha256}`,
-    );
-  }
-  await fsp.rename(partPath, finalPath);
-  await fsp.chmod(finalPath, 0o755);
-  return {
-    path: finalPath,
-    bytes: stat.size,
-    resumed: appending,
-    sha256: digest,
-  };
 }
 
 // --- install / rollback -----------------------------------------------------

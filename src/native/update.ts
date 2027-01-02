@@ -1278,6 +1278,12 @@ async function installLinuxUpdate(): Promise<void> {
       detached: true,
       stdio: "ignore",
     });
+    // a spawn that fails right away (ENOENT, EACCES) emits "error" on the
+    // child — without a handler it would surface as an uncaught error during
+    // the quit
+    child.on("error", (err) =>
+      console.warn("update: could not launch the new AppImage —", err),
+    );
     child.unref();
     app.quit();
     // last resort, deliberately NOT unref'd: if some handler stalls the quit,

@@ -168,8 +168,11 @@ function setupPrimary(): void {
   // gap between the updater closing its window and the main window appearing
   let startupGuard = true;
 
-  // create and configure the app when electron is ready
-  app.on("ready", () => {
+  // create and configure the app when electron is ready. The relaunch-retry
+  // path reaches setupPrimary() from a promise that resolves only after
+  // Electron emitted "ready" (once, after the main script loaded), so dispatch
+  // on the readiness instead of registering the listener too late.
+  const onReady = () => {
     void (async () => {
       // create window and application contexts
       initDeepLinks();
@@ -261,7 +264,10 @@ function setupPrimary(): void {
       startUpdateChecks(() => refreshTrayMenu());
       refreshTrayMenu();
     })();
-  });
+  };
+
+  if (app.isReady()) onReady();
+  else app.on("ready", onReady);
 
   // Focus the window if we try to launch again, following any stoat:// link
   // it was launched with (Windows and Linux).
